@@ -1,0 +1,241 @@
+using System.Diagnostics;
+
+namespace SLTDownloader;
+
+internal sealed class MainForm : Form
+{
+    private readonly TextBox _url = new();
+    private readonly Button _paste = new();
+    private readonly Button _video = new();
+    private readonly Button _audio = new();
+    private readonly Button _open = new();
+    private readonly ProgressBar _progress = new();
+    private readonly Label _status = new();
+    private readonly Label _hint = new();
+    private readonly PluginManager _plugins = new();
+    private readonly DownloadEngine _engine;
+    private CancellationTokenSource? _cts;
+    private string? _lastFile;
+
+    public MainForm()
+    {
+        _engine = new DownloadEngine(_plugins);
+        Text = "SLT Downloader";
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size(640, 460);
+        Size = new Size(720, 520);
+        BackColor = Color.FromArgb(18, 18, 18);
+        ForeColor = Color.White;
+        Font = new Font("Segoe UI", 10.5f);
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { /* ícone opcional em debug */ }
+
+        var title = new Label
+        {
+            Text = "SLT Downloader",
+            Font = new Font("Segoe UI Semibold", 22f),
+            ForeColor = Color.FromArgb(255, 122, 26),
+            AutoSize = true,
+            Location = new Point(28, 22)
+        };
+        var subtitle = new Label
+        {
+            Text = "Cole o link. Baixe o vídeo na qualidade máxima ou o áudio na qualidade máxima.",
+            AutoSize = true,
+            ForeColor = Color.FromArgb(210, 210, 210),
+            Location = new Point(30, 64)
+        };
+
+        _url.PlaceholderText = "https://...";
+        _url.Location = new Point(30, 112);
+        _url.Width = 520;
+        _url.Height = 36;
+        _url.BackColor = Color.FromArgb(32, 32, 32);
+        _url.ForeColor = Color.White;
+        _url.BorderStyle = BorderStyle.FixedSingle;
+        _url.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+        StyleButton(_paste, "Colar", Color.FromArgb(48, 48, 48), Color.White);
+        _paste.Location = new Point(560, 110);
+        _paste.Size = new Size(120, 36);
+        _paste.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _paste.Click += (_, _) => PasteUrl();
+
+        StyleButton(_video, "Baixar vídeo (máxima)", Color.FromArgb(255, 122, 26), Color.Black);
+        _video.Location = new Point(30, 170);
+        _video.Size = new Size(320, 56);
+        _video.Font = new Font("Segoe UI Semibold", 13f);
+        _video.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _video.Click += async (_, _) => await StartAsync(DownloadMode.Video);
+
+        StyleButton(_audio, "Baixar áudio (máxima)", Color.FromArgb(255, 186, 92), Color.Black);
+        _audio.Location = new Point(360, 170);
+        _audio.Size = new Size(320, 56);
+        _audio.Font = new Font("Segoe UI Semibold", 13f);
+        _audio.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _audio.Click += async (_, _) => await StartAsync(DownloadMode.Audio);
+
+        _progress.Location = new Point(30, 250);
+        _progress.Size = new Size(650, 18);
+        _progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _progress.Minimum = 0;
+        _progress.Maximum = 100;
+
+        _status.Location = new Point(30, 280);
+        _status.Size = new Size(650, 48);
+        _status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _status.ForeColor = Color.FromArgb(220, 220, 220);
+        _status.Text = "Pronto. Os arquivos vão para Downloads\\SLT Downloader.";
+
+        StyleButton(_open, "Abrir pasta", Color.FromArgb(48, 48, 48), Color.White);
+        _open.Location = new Point(30, 340);
+        _open.Size = new Size(160, 40);
+        _open.Click += (_, _) => OpenOutput();
+
+        _hint.Location = new Point(30, 400);
+        _hint.Size = new Size(650, 60);
+        _hint.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        _hint.ForeColor = Color.FromArgb(160, 160, 160);
+        _hint.Text = "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai e outros sites suportados pelo yt-dlp. Use só com conteúdo que você tem direito de baixar.";
+
+        Controls.AddRange([title, subtitle, _url, _paste, _video, _audio, _progress, _status, _open, _hint]);
+        Resize += (_, _) => LayoutButtons();
+        Shown += async (_, _) => await PreparePluginsAsync();
+        LayoutButtons();
+        AllowDrop = true;
+        DragEnter += (_, e) =>
+        {
+            if (e.Data?.GetDataPresent(DataFormats.Text) == true)
+                e.Effect = DragDropEffects.Copy;
+        };
+        DragDrop += (_, e) =>
+        {
+            if (e.Data?.GetData(DataFormats.Text) is string text)
+                _url.Text = text.Trim();
+        };
+    }
+
+    private void LayoutButtons()
+    {
+        var width = ClientSize.Width;
+        _url.Width = Math.Max(280, width - 190);
+        _paste.Left = width - 150;
+        var half = (width - 70) / 2;
+        _video.Width = half;
+        _audio.Left = 40 + half;
+        _audio.Width = half;
+        _progress.Width = width - 60;
+        _status.Width = width - 60;
+        _hint.Width = width - 60;
+        _hint.Top = ClientSize.Height - 80;
+    }
+
+    private static void StyleButton(Button button, string text, Color back, Color fore)
+    {
+        button.Text = text;
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 0;
+        button.BackColor = back;
+        button.ForeColor = fore;
+        button.Cursor = Cursors.Hand;
+    }
+
+    private void PasteUrl()
+    {
+        if (Clipboard.ContainsText())
+            _url.Text = Clipboard.GetText().Trim();
+        _url.Focus();
+    }
+
+    private async Task PreparePluginsAsync()
+    {
+        SetBusy(true, "Preparando plugins...");
+        try
+        {
+            await _plugins.EnsureAsync(new Progress<string>(msg => _status.Text = msg), CancellationToken.None);
+            _status.Text = "Pronto. Os arquivos vão para Downloads\\SLT Downloader.";
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Falha ao preparar plugins: " + ex.Message;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async Task StartAsync(DownloadMode mode)
+    {
+        if (_cts is not null)
+        {
+            _cts.Cancel();
+            return;
+        }
+
+        if (!UrlGuard.TryNormalize(_url.Text, out var url, out var error))
+        {
+            _status.Text = error;
+            return;
+        }
+
+        _cts = new CancellationTokenSource();
+        SetBusy(true, mode == DownloadMode.Video ? "Baixando vídeo na melhor qualidade..." : "Baixando áudio na melhor qualidade...");
+        _video.Text = "Cancelar";
+        _audio.Enabled = false;
+        try
+        {
+            await _plugins.EnsureAsync(new Progress<string>(msg => _status.Text = msg), _cts.Token);
+            var progress = new Progress<DownloadProgress>(p =>
+            {
+                if (p.Percent >= 0)
+                    _progress.Value = (int)Math.Clamp(Math.Round(p.Percent), 0, 100);
+                _status.Text = p.Message;
+            });
+            _lastFile = await _engine.DownloadAsync(url, mode, progress, _cts.Token);
+            _progress.Value = 100;
+            _status.Text = "Concluído: " + _lastFile;
+        }
+        catch (OperationCanceledException)
+        {
+            _status.Text = "Download cancelado.";
+        }
+        catch (Exception ex)
+        {
+            _status.Text = ex.Message;
+        }
+        finally
+        {
+            _cts.Dispose();
+            _cts = null;
+            _video.Text = "Baixar vídeo (máxima)";
+            SetBusy(false);
+        }
+    }
+
+    private void SetBusy(bool busy, string? status = null)
+    {
+        _url.Enabled = !busy || _cts is not null;
+        _paste.Enabled = !busy;
+        _audio.Enabled = !busy;
+        _video.Enabled = true;
+        if (!busy)
+            _video.Text = "Baixar vídeo (máxima)";
+        if (status is not null)
+            _status.Text = status;
+        UseWaitCursor = busy && _cts is null;
+    }
+
+    private void OpenOutput()
+    {
+        var folder = DownloadEngine.DefaultOutputDirectory;
+        Directory.CreateDirectory(folder);
+        var target = _lastFile is not null && File.Exists(_lastFile) ? _lastFile : folder;
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            Arguments = _lastFile is not null && File.Exists(_lastFile) ? $"/select,\"{_lastFile}\"" : $"\"{folder}\"",
+            UseShellExecute = true
+        });
+        _ = target;
+    }
+}

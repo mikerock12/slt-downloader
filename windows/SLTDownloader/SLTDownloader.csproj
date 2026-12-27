@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>SLTDownloader</AssemblyName>
+    <RootNamespace>SLTDownloader</RootNamespace>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <InformationalVersion>1.0.0</InformationalVersion>
+    <Product>SLT Downloader</Product>
+    <Company>Smells Like Tech</Company>
+    <Copyright>Copyright © 2026 Smells Like Tech</Copyright>
+    <Description>Cole o link e baixe o vídeo ou o áudio na melhor qualidade.</Description>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SLTDownloader.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\shared\yt-dlp-plugins\**\*">
+      <Link>yt-dlp-plugins\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>
