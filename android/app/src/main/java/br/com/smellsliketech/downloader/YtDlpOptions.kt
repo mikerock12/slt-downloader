@@ -6,6 +6,7 @@ object YtDlpOptions {
             "--no-playlist" to null,
             "--newline" to null,
             "--no-mtime" to null,
+            "--no-warnings" to null,
             "-o" to outputTemplate
         )
         if (!pluginDir.isNullOrBlank()) {

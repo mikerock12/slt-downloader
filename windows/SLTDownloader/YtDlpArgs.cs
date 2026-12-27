@@ -13,6 +13,7 @@ internal static class YtDlpArgs
             "--windows-filenames",
             "--restrict-filenames",
             "--no-colors",
+            "--no-warnings",
             "-o", output,
             "--ffmpeg-location", ffmpegDirectory,
             "--plugin-dirs", Path.Combine(ffmpegDirectory, "yt-dlp-plugins"),
