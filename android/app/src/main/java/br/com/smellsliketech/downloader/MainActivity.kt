@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -149,7 +148,7 @@ class MainActivity : ComponentActivity() {
                         settings = settings.copy(normalize = !settings.normalize)
                     }) {
                         Checkbox(settings.normalize, null, enabled = enabled, modifier = Modifier.padding(12.dp))
-                        Text("Normalizar o áudio da lista", fontSize = 14.sp)
+                        Text("Normalizar o áudio da lista", color = Color.White, fontSize = 14.sp)
                     }
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(
