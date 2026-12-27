@@ -1,0 +1,171 @@
+package br.com.smellsliketech.downloader
+
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Bundle
+import android.os.Environment
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val shared = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val engine = DownloadEngine(this)
+        setContent {
+            val orange = Color(0xFFFF7A1A)
+            val bg = Color(0xFF121212)
+            MaterialTheme(colorScheme = darkColorScheme(primary = orange, background = bg, surface = bg)) {
+                var url by remember { mutableStateOf(shared) }
+                var status by remember { mutableStateOf("Pronto. Os arquivos vão para Download/SLT Downloader.") }
+                var progress by remember { mutableFloatStateOf(0f) }
+                var busy by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+
+                fun start(mode: DownloadMode) {
+                    val check = UrlGuard.normalize(url)
+                    if (!check.ok) {
+                        status = check.error
+                        return
+                    }
+                    busy = true
+                    progress = 0f
+                    status = if (mode == DownloadMode.VIDEO) {
+                        "Baixando vídeo na melhor qualidade..."
+                    } else {
+                        "Baixando áudio na melhor qualidade..."
+                    }
+                    scope.launch {
+                        try {
+                            val file = withContext(Dispatchers.IO) {
+                                engine.download(check.url, mode) { value, line ->
+                                    progress = (value / 100f).coerceIn(0f, 1f)
+                                    if (line.isNotBlank()) status = line
+                                }
+                            }
+                            progress = 1f
+                            status = "Concluído: ${file.absolutePath}"
+                        } catch (error: Exception) {
+                            status = error.message ?: "O download falhou. Confira o link e tente de novo."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(bg)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.Top
+                ) {
+                    Text("SLT Downloader", color = orange, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Cole o link. Baixe o vídeo na qualidade máxima ou o áudio na qualidade máxima.",
+                        color = Color(0xFFD2D2D2),
+                        fontSize = 15.sp
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                        singleLine = true,
+                        placeholder = { Text("https://...") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = orange,
+                            unfocusedBorderColor = Color(0xFF444444),
+                            cursorColor = orange
+                        )
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            val clip = getSystemService(ClipboardManager::class.java)
+                            val text = clip.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()
+                            if (!text.isNullOrBlank()) url = text.trim()
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF303030), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Colar") }
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { start(DownloadMode.VIDEO) },
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f).height(56.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = orange, contentColor = Color.Black)
+                        ) { Text("Baixar vídeo (máxima)", fontWeight = FontWeight.SemiBold) }
+                        Button(
+                            onClick = { start(DownloadMode.AUDIO) },
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f).height(56.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFBA5C), contentColor = Color.Black)
+                        ) { Text("Baixar áudio (máxima)", fontWeight = FontWeight.SemiBold) }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = orange,
+                        trackColor = Color(0xFF303030)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(status, color = Color(0xFFDCDCDC), fontSize = 14.sp)
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai e outros sites suportados pelo yt-dlp. Use só com conteúdo que você tem direito de baixar.",
+                        color = Color(0xFFA0A0A0),
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Pasta: ${Environment.DIRECTORY_DOWNLOADS}/SLT Downloader",
+                        color = Color(0xFFA0A0A0),
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+    }
+}
