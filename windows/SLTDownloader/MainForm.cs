@@ -19,7 +19,6 @@ internal sealed class MainForm : Form
     private CancellationTokenSource? _cts;
     private string? _lastFile;
 
-
     private readonly ComboBox _videoQuality = Choice("Baixa · 360p", "Média · 720p", "Alta · máxima", "480p", "1080p", "1440p", "2160p");
     private readonly ComboBox _audioQuality = Choice("Baixa · 96 kbps", "Média · 192 kbps", "Alta · 320 kbps", "128 kbps", "160 kbps", "224 kbps", "256 kbps");
     private readonly CheckBox _normalize = new() { Text = "Normalizar o áudio da lista  ·  −16 LUFS", AutoSize = true };
@@ -191,6 +190,9 @@ internal sealed class MainForm : Form
     {
         if (_links != null)
         {
+            _lastFile = null;
+            _files = [];
+            _progress.Value = 0;
             _links = null;
             _import.Text = "Importar .txt";
             _queue.Items.Clear();

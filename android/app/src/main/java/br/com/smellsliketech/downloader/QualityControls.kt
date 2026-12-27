@@ -22,7 +22,7 @@ fun Quality(label: String, choices: Map<Int, String>, selected: Int, enabled: Bo
             more: () -> Unit, select: (Int) -> Unit) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f))
+            Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onBackground)
             IconButton(onClick = more, enabled = enabled,
                 modifier = Modifier.semantics { contentDescription = "Ajustes de $label" }) {
                 Text("•••", color = MaterialTheme.colorScheme.primary)
