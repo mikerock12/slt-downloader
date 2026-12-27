@@ -26,6 +26,7 @@ internal sealed class DownloadEngine
     {
         Directory.CreateDirectory(DefaultOutputDirectory);
         var before = Snapshot(DefaultOutputDirectory);
+        var startedUtc = DateTime.UtcNow;
 
         var start = new ProcessStartInfo
         {
@@ -86,15 +87,12 @@ internal sealed class DownloadEngine
                 : ShortError(detail));
         }
 
-        var created = Snapshot(DefaultOutputDirectory).Except(before, StringComparer.OrdinalIgnoreCase).ToList();
-        var newest = created
-            .Select(path => new FileInfo(path))
-            .Where(f => f.Exists)
-            .OrderByDescending(f => f.LastWriteTimeUtc)
-            .FirstOrDefault();
+        var downloaded = MediaFiles.PickDownloaded(DefaultOutputDirectory, before, startedUtc);
+        if (downloaded is null)
+            throw new InvalidOperationException("O download terminou, mas o arquivo de vídeo ou áudio não foi encontrado.");
 
         progress?.Report(new DownloadProgress(100, "Download concluído."));
-        return newest?.FullName ?? DefaultOutputDirectory;
+        return downloaded;
     }
 
     private static HashSet<string> Snapshot(string directory) =>

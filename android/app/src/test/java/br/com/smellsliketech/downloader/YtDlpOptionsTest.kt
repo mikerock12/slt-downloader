@@ -11,7 +11,8 @@ class YtDlpOptionsTest {
         assertTrue(options.contains("--plugin-dirs" to "/plugins"))
         assertTrue(options.contains("-f" to "bv*+ba/b"))
         assertTrue(options.contains("-S" to "res,fps,hdr,br,vbr,abr"))
-        assertTrue(options.contains("--merge-output-format" to "mp4/mkv"))
+        assertTrue(options.contains("--merge-output-format" to "mp4"))
+        assertTrue(options.contains("--remux-video" to "mp4"))
     }
 
     @Test

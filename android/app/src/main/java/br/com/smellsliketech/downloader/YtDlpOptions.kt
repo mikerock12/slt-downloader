@@ -15,7 +15,8 @@ object YtDlpOptions {
         if (mode == DownloadMode.VIDEO) {
             options += "-f" to "bv*+ba/b"
             options += "-S" to "res,fps,hdr,br,vbr,abr"
-            options += "--merge-output-format" to "mp4/mkv"
+            options += "--merge-output-format" to "mp4"
+            options += "--remux-video" to "mp4"
         } else {
             options += "-f" to "ba/b"
             options += "-S" to "abr,asr,br"
