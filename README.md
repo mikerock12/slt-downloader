@@ -2,7 +2,7 @@
 
 Cole o link e baixe o vídeo na qualidade máxima ou o áudio na qualidade máxima. Só essas duas opções.
 
-Versão 1.0.0 · Windows e Android · Smells Like Tech
+Versão 1.0.1 · Windows e Android · Smells Like Tech
 
 ## O que faz
 
@@ -28,10 +28,12 @@ Use somente com conteúdo que você tem direito de baixar. Posts privados, lives
 
 ## Downloads
 
-Os arquivos oficiais ficam na [release v1.0.0](https://github.com/mikerock12/slt-downloader/releases/tag/v1.0.0):
+Ao abrir, o app atualiza o yt-dlp em segundo plano, mostra a porcentagem e o tempo estimado, e libera o uso com um ✓ quando a atualização termina.
 
-- `SLT-Downloader-Windows-1.0.0.exe`
-- `SLT-Downloader-Android-1.0.0.apk`
+Os arquivos oficiais ficam na [release v1.0.1](https://github.com/mikerock12/slt-downloader/releases/tag/v1.0.1):
+
+- `SLT-Downloader-Windows-1.0.1.exe`
+- `SLT-Downloader-Android-1.0.1.apk`
 - `SHA256SUMS.txt`
 
 O executável Windows não tem assinatura digital comercial. O APK é instalado fora da Play Store.

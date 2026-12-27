@@ -22,8 +22,8 @@ internal sealed class MainForm : Form
         _engine = new DownloadEngine(_plugins);
         Text = "SLT Downloader";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(640, 460);
-        Size = new Size(720, 520);
+        MinimumSize = new Size(640, 500);
+        Size = new Size(720, 560);
         BackColor = Color.FromArgb(18, 18, 18);
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 10.5f);
@@ -35,18 +35,18 @@ internal sealed class MainForm : Form
             Font = new Font("Segoe UI Semibold", 22f),
             ForeColor = Color.FromArgb(255, 122, 26),
             AutoSize = true,
-            Location = new Point(28, 22)
+            Location = new Point(28, 40)
         };
         var subtitle = new Label
         {
             Text = "Cole o link. Baixe o vídeo na qualidade máxima ou o áudio na qualidade máxima.",
             AutoSize = true,
             ForeColor = Color.FromArgb(210, 210, 210),
-            Location = new Point(30, 64)
+            Location = new Point(30, 82)
         };
 
         _url.PlaceholderText = "https://...";
-        _url.Location = new Point(30, 112);
+        _url.Location = new Point(30, 130);
         _url.Width = 520;
         _url.Height = 36;
         _url.BackColor = Color.FromArgb(32, 32, 32);
@@ -55,39 +55,39 @@ internal sealed class MainForm : Form
         _url.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
         StyleButton(_paste, "Colar", Color.FromArgb(48, 48, 48), Color.White);
-        _paste.Location = new Point(560, 110);
+        _paste.Location = new Point(560, 128);
         _paste.Size = new Size(120, 36);
         _paste.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _paste.Click += (_, _) => PasteUrl();
 
         StyleButton(_video, "Baixar vídeo (máxima)", Color.FromArgb(255, 122, 26), Color.Black);
-        _video.Location = new Point(30, 170);
+        _video.Location = new Point(30, 188);
         _video.Size = new Size(320, 56);
         _video.Font = new Font("Segoe UI Semibold", 13f);
         _video.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _video.Click += async (_, _) => await StartAsync(DownloadMode.Video);
 
         StyleButton(_audio, "Baixar áudio (máxima)", Color.FromArgb(255, 186, 92), Color.Black);
-        _audio.Location = new Point(360, 170);
+        _audio.Location = new Point(360, 188);
         _audio.Size = new Size(320, 56);
         _audio.Font = new Font("Segoe UI Semibold", 13f);
         _audio.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _audio.Click += async (_, _) => await StartAsync(DownloadMode.Audio);
 
-        _progress.Location = new Point(30, 250);
+        _progress.Location = new Point(30, 268);
         _progress.Size = new Size(650, 18);
         _progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _progress.Minimum = 0;
         _progress.Maximum = 100;
 
-        _status.Location = new Point(30, 280);
+        _status.Location = new Point(30, 298);
         _status.Size = new Size(650, 48);
         _status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _status.ForeColor = Color.FromArgb(220, 220, 220);
         _status.Text = "Pronto. Os arquivos vão para Downloads\\SLT Downloader.";
 
         StyleButton(_open, "Abrir pasta", Color.FromArgb(48, 48, 48), Color.White);
-        _open.Location = new Point(30, 340);
+        _open.Location = new Point(30, 358);
         _open.Size = new Size(160, 40);
         _open.Click += (_, _) => OpenOutput();
 
@@ -146,13 +146,19 @@ internal sealed class MainForm : Form
         _url.Focus();
     }
 
+    private bool _ready;
+
     private async Task PreparePluginsAsync()
     {
-        SetBusy(true, "Preparando plugins...");
+        _ready = false;
+        SetBusy(true, "Verificando atualização...");
         try
         {
-            await _plugins.EnsureAsync(new Progress<string>(msg => _status.Text = msg), CancellationToken.None);
-            _status.Text = "Pronto. Os arquivos vão para Downloads\\SLT Downloader.";
+            var progress = new Progress<UpdateProgress>(ShowUpdate);
+            await _plugins.EnsureAsync(progress, CancellationToken.None);
+            _ready = true;
+            _progress.Value = 100;
+            _status.Text = "✓ Atualizado com sucesso. O app pode ser usado.";
         }
         catch (Exception ex)
         {
@@ -164,8 +170,30 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void ShowUpdate(UpdateProgress update)
+    {
+        _progress.Value = (int)Math.Clamp(Math.Round(update.Percent), 0, 100);
+        var eta = update.Eta is { } remaining && remaining > TimeSpan.Zero
+            ? $" · tempo estimado {FormatEta(remaining)}"
+            : "";
+        _status.Text = $"{update.Percent:0}%{eta} · {update.Message}";
+    }
+
+    private static string FormatEta(TimeSpan remaining)
+    {
+        if (remaining.TotalMinutes >= 1)
+            return $"{(int)remaining.TotalMinutes} min {remaining.Seconds} s";
+        return $"{Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds))} s";
+    }
+
     private async Task StartAsync(DownloadMode mode)
     {
+        if (!_ready)
+        {
+            _status.Text = "Aguarde a atualização terminar.";
+            return;
+        }
+
         if (_cts is not null)
         {
             _cts.Cancel();
@@ -214,10 +242,10 @@ internal sealed class MainForm : Form
 
     private void SetBusy(bool busy, string? status = null)
     {
-        _url.Enabled = !busy || _cts is not null;
-        _paste.Enabled = !busy;
-        _audio.Enabled = !busy;
-        _video.Enabled = true;
+        _url.Enabled = _ready && (!busy || _cts is not null);
+        _paste.Enabled = _ready && !busy;
+        _audio.Enabled = _ready && !busy;
+        _video.Enabled = _ready;
         if (!busy)
             _video.Text = "Baixar vídeo (máxima)";
         if (status is not null)

@@ -32,24 +32,35 @@ internal sealed class PluginManager
 
     public async Task EnsureAsync(IProgress<string>? status, CancellationToken cancellationToken)
     {
+        await EnsureAsync(status is null ? null : new Progress<UpdateProgress>(p => status.Report(p.Message)), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task EnsureAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    {
         Directory.CreateDirectory(PluginDirectory);
         CopySidecarIfPresent();
+        Report(progress, 4, null, "Preparando o app...");
 
         if (!File.Exists(YtDlpPath))
         {
-            status?.Report("Baixando o plugin yt-dlp do GitHub...");
-            await DownloadYtDlpAsync(cancellationToken).ConfigureAwait(false);
+            Report(progress, 8, null, "Baixando o yt-dlp...");
+            await DownloadYtDlpAsync(progress, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await UpdateYtDlpIfNeededAsync(progress, cancellationToken).ConfigureAwait(false);
         }
 
         if (!File.Exists(FfmpegPath) || !File.Exists(FfprobePath))
         {
-            status?.Report("Baixando o plugin FFmpeg...");
+            Report(progress, 72, null, "Baixando o FFmpeg...");
             await DownloadFfmpegAsync(cancellationToken).ConfigureAwait(false);
         }
 
         if (!File.Exists(DenoPath))
         {
-            status?.Report("Baixando o Deno para liberar a qualidade máxima do YouTube...");
+            Report(progress, 86, null, "Baixando o Deno para a qualidade máxima do YouTube...");
             await DownloadDenoAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -57,7 +68,76 @@ internal sealed class PluginManager
 
         if (!PluginsReady)
             throw new InvalidOperationException("Não foi possível preparar o yt-dlp, o FFmpeg e o Deno.");
+
+        Report(progress, 100, TimeSpan.Zero, "Atualizado com sucesso. O app pode ser usado.", done: true, ok: true);
     }
+
+    private async Task UpdateYtDlpIfNeededAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    {
+        Report(progress, 10, null, "Verificando atualização do yt-dlp...");
+        string? latest = null;
+        try
+        {
+            var json = await _http.GetStringAsync("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", cancellationToken)
+                .ConfigureAwait(false);
+            var match = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+            if (match.Success)
+                latest = match.Groups[1].Value;
+        }
+        catch
+        {
+            Report(progress, 60, null, "Sem rede para atualizar agora. O app segue com a versão já instalada.");
+            return;
+        }
+
+        var current = ReadInstalledVersion();
+        if (!string.IsNullOrEmpty(latest) && string.Equals(current, latest, StringComparison.OrdinalIgnoreCase))
+        {
+            Report(progress, 65, null, "yt-dlp já está atualizado.");
+            return;
+        }
+
+        Report(progress, 18, null, "Atualizando o yt-dlp...");
+        await DownloadYtDlpAsync(progress, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrEmpty(latest))
+            File.WriteAllText(VersionPath, latest);
+    }
+
+    private string VersionPath => Path.Combine(PluginDirectory, "yt-dlp.version");
+
+    private string? ReadInstalledVersion()
+    {
+        if (File.Exists(VersionPath))
+            return File.ReadAllText(VersionPath).Trim();
+        try
+        {
+            var start = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = YtDlpPath,
+                Arguments = "--version",
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var process = System.Diagnostics.Process.Start(start);
+            var text = process?.StandardOutput.ReadToEnd().Trim();
+            process?.WaitForExit(8000);
+            return string.IsNullOrWhiteSpace(text) ? null : text;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void Report(
+        IProgress<UpdateProgress>? progress,
+        double percent,
+        TimeSpan? eta,
+        string message,
+        bool done = false,
+        bool ok = false) =>
+        progress?.Report(new UpdateProgress(percent, eta, message, done, ok));
 
     public string ExtractorPluginDirectory => Path.Combine(PluginDirectory, "yt-dlp-plugins");
 
@@ -117,10 +197,10 @@ internal sealed class PluginManager
         File.Copy(source, destination, overwrite: false);
     }
 
-    private async Task DownloadYtDlpAsync(CancellationToken cancellationToken)
+    private async Task DownloadYtDlpAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
     {
         var temp = YtDlpPath + ".download";
-        await DownloadFileAsync(YtDlpUrl, temp, cancellationToken).ConfigureAwait(false);
+        await DownloadFileAsync(YtDlpUrl, temp, cancellationToken, progress, 18, 62).ConfigureAwait(false);
         var expected = await TryReadYtDlpHashAsync(cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(expected))
         {
@@ -133,6 +213,11 @@ internal sealed class PluginManager
         }
 
         File.Move(temp, YtDlpPath, overwrite: true);
+        if (File.Exists(VersionPath))
+            File.Delete(VersionPath);
+        var version = ReadInstalledVersion();
+        if (!string.IsNullOrWhiteSpace(version))
+            File.WriteAllText(VersionPath, version);
     }
 
     private async Task<string?> TryReadYtDlpHashAsync(CancellationToken cancellationToken)
@@ -195,13 +280,40 @@ internal sealed class PluginManager
         entry.ExtractToFile(destination, overwrite: true);
     }
 
-    private async Task DownloadFileAsync(string url, string destination, CancellationToken cancellationToken)
+    private async Task DownloadFileAsync(
+        string url,
+        string destination,
+        CancellationToken cancellationToken,
+        IProgress<UpdateProgress>? progress = null,
+        double fromPercent = 0,
+        double toPercent = 0)
     {
         using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
+        var total = response.Content.Headers.ContentLength ?? -1;
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using var output = File.Create(destination);
-        await input.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+        var buffer = new byte[32 * 1024];
+        long readTotal = 0;
+        var started = DateTime.UtcNow;
+        int read;
+        while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            readTotal += read;
+            if (progress is null || total <= 0 || toPercent <= fromPercent)
+                continue;
+            var ratio = Math.Clamp(readTotal / (double)total, 0, 1);
+            var percent = fromPercent + (toPercent - fromPercent) * ratio;
+            var elapsed = (DateTime.UtcNow - started).TotalSeconds;
+            TimeSpan? eta = null;
+            if (elapsed > 0.4 && readTotal > 0)
+            {
+                var speed = readTotal / elapsed;
+                eta = TimeSpan.FromSeconds(Math.Max(0, (total - readTotal) / speed));
+            }
+            Report(progress, percent, eta, "Baixando atualização...");
+        }
     }
 
     internal static string Sha256File(string path)
