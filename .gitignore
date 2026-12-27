@@ -1,0 +1,42 @@
+# Build
+**/bin/
+**/obj/
+**/dist/
+**/.vs/
+*.user
+*.suo
+
+# Android
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/captures/
+*.apk
+*.aab
+*.ap_
+*.jks
+*.keystore
+keystore.properties
+
+# Plugins baixados no build (não versionar binários grandes)
+windows/plugins/
+plugins/
+*.exe
+!scripts/**
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Work / backups locais
+.work/
+backups/
+*.zip
+SHA256SUMS.txt
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
