@@ -25,7 +25,8 @@ internal static class YtDlpArgs
             args.AddRange([
                 "-f", "bv*+ba/b",
                 "-S", "res,fps,hdr,br,vbr,abr",
-                "--merge-output-format", "mp4/mkv"
+                "--merge-output-format", "mp4",
+                "--remux-video", "mp4"
             ]);
         }
         else

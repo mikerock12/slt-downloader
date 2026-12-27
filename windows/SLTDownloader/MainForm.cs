@@ -9,6 +9,8 @@ internal sealed class MainForm : Form
     private readonly Button _video = new();
     private readonly Button _audio = new();
     private readonly Button _open = new();
+    private readonly Button _openFile = new();
+    private readonly Button _share = new();
     private readonly ProgressBar _progress = new();
     private readonly Label _status = new();
     private readonly Label _hint = new();
@@ -86,8 +88,20 @@ internal sealed class MainForm : Form
         _status.ForeColor = Color.FromArgb(220, 220, 220);
         _status.Text = "Pronto. Os arquivos vão para Downloads\\SLT Downloader.";
 
+        StyleButton(_openFile, "Abrir arquivo", Color.FromArgb(255, 122, 26), Color.Black);
+        _openFile.Location = new Point(30, 358);
+        _openFile.Size = new Size(160, 40);
+        _openFile.Enabled = false;
+        _openFile.Click += (_, _) => OpenDownloadedFile();
+
+        StyleButton(_share, "Compartilhar", Color.FromArgb(255, 186, 92), Color.Black);
+        _share.Location = new Point(200, 358);
+        _share.Size = new Size(160, 40);
+        _share.Enabled = false;
+        _share.Click += (_, _) => ShareDownloadedFile();
+
         StyleButton(_open, "Abrir pasta", Color.FromArgb(48, 48, 48), Color.White);
-        _open.Location = new Point(30, 358);
+        _open.Location = new Point(370, 358);
         _open.Size = new Size(160, 40);
         _open.Click += (_, _) => OpenOutput();
 
@@ -97,7 +111,7 @@ internal sealed class MainForm : Form
         _hint.ForeColor = Color.FromArgb(160, 160, 160);
         _hint.Text = "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai e outros sites suportados pelo yt-dlp. Use só com conteúdo que você tem direito de baixar.";
 
-        Controls.AddRange([title, subtitle, _url, _paste, _video, _audio, _progress, _status, _open, _hint]);
+        Controls.AddRange([title, subtitle, _url, _paste, _video, _audio, _progress, _status, _openFile, _share, _open, _hint]);
         Resize += (_, _) => LayoutButtons();
         Shown += async (_, _) => await PreparePluginsAsync();
         LayoutButtons();
@@ -222,6 +236,7 @@ internal sealed class MainForm : Form
             _lastFile = await _engine.DownloadAsync(url, mode, progress, _cts.Token);
             _progress.Value = 100;
             _status.Text = "Concluído: " + _lastFile;
+            UpdateFileButtons();
         }
         catch (OperationCanceledException)
         {
@@ -246,11 +261,54 @@ internal sealed class MainForm : Form
         _paste.Enabled = _ready && !busy;
         _audio.Enabled = _ready && !busy;
         _video.Enabled = _ready;
+        UpdateFileButtons();
         if (!busy)
             _video.Text = "Baixar vídeo (máxima)";
         if (status is not null)
             _status.Text = status;
         UseWaitCursor = busy && _cts is null;
+    }
+
+    private void UpdateFileButtons()
+    {
+        var readyFile = _lastFile is not null && File.Exists(_lastFile) && MediaFiles.IsMedia(_lastFile);
+        _openFile.Enabled = readyFile;
+        _share.Enabled = readyFile;
+    }
+
+    private void OpenDownloadedFile()
+    {
+        if (_lastFile is null || !File.Exists(_lastFile))
+        {
+            _status.Text = "Baixe um vídeo ou áudio antes de abrir.";
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = _lastFile,
+            UseShellExecute = true
+        });
+    }
+
+    private void ShareDownloadedFile()
+    {
+        if (_lastFile is null || !File.Exists(_lastFile))
+        {
+            _status.Text = "Baixe um vídeo ou áudio antes de compartilhar.";
+            return;
+        }
+
+        try
+        {
+            WindowsShare.Show(Handle, _lastFile);
+        }
+        catch (Exception)
+        {
+            var files = new System.Collections.Specialized.StringCollection { _lastFile };
+            Clipboard.SetFileDropList(files);
+            _status.Text = "Arquivo copiado. Cole no aplicativo em que quiser compartilhar.";
+        }
     }
 
     private void OpenOutput()

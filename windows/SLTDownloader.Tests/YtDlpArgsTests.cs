@@ -14,7 +14,8 @@ public class YtDlpArgsTests
         Assert.Contains("-S", args);
         Assert.Contains("res,fps,hdr,br,vbr,abr", args);
         Assert.Contains("--merge-output-format", args);
-        Assert.Contains("mp4/mkv", args);
+        Assert.Contains("mp4", args);
+        Assert.Contains("--remux-video", args);
         Assert.Contains("--no-playlist", args);
         Assert.Contains("--plugin-dirs", args);
         Assert.Contains(@"C:\plugins\yt-dlp-plugins", args);

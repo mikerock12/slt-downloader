@@ -1,0 +1,73 @@
+package br.com.smellsliketech.downloader
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
+
+data class PublishedMedia(
+    val uri: Uri,
+    val name: String,
+    val mime: String,
+    val location: String
+)
+
+object GalleryPublisher {
+    fun publish(context: Context, file: File, video: Boolean): PublishedMedia {
+        val mime = MediaFiles.concreteMime(file)
+        return if (Build.VERSION.SDK_INT >= 29) {
+            publishWithMediaStore(context, file, video, mime)
+        } else {
+            publishLegacy(context, file, video, mime)
+        }
+    }
+
+    private fun publishWithMediaStore(context: Context, file: File, video: Boolean, mime: String): PublishedMedia {
+        val resolver = context.contentResolver
+        val collection = if (video) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val folder = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
+        val relative = "$folder/SLT Downloader"
+        resolver.delete(
+            collection,
+            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?",
+            arrayOf(file.name, "$relative/")
+        )
+        val pending = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, pending)
+            ?: error("Não foi possível publicar o arquivo na galeria.")
+        resolver.openOutputStream(uri)?.use { output ->
+            file.inputStream().use { input -> input.copyTo(output) }
+        } ?: error("Não foi possível gravar o arquivo na galeria.")
+        val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+        resolver.update(uri, ready, null, null)
+        file.delete()
+        return PublishedMedia(uri, file.name, mime, "$relative/${file.name}")
+    }
+
+    private fun publishLegacy(context: Context, file: File, video: Boolean, mime: String): PublishedMedia {
+        val root = Environment.getExternalStoragePublicDirectory(
+            if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
+        )
+        val dir = File(root, "SLT Downloader")
+        if (!dir.exists()) dir.mkdirs()
+        val dest = File(dir, file.name)
+        file.copyTo(dest, overwrite = true)
+        file.delete()
+        MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", dest)
+        return PublishedMedia(uri, dest.name, mime, dest.absolutePath)
+    }
+}

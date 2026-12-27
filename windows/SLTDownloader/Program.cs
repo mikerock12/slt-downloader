@@ -8,7 +8,7 @@ internal static class Program
         if (args.Length > 0 && args[0] is "--help" or "-h")
         {
             AttachConsole();
-            Console.WriteLine("SLT Downloader 1.0.1");
+            Console.WriteLine("SLT Downloader 1.0.2");
             Console.WriteLine("Uso: SLTDownloader.exe");
             Console.WriteLine("     SLTDownloader.exe --baixar-video URL");
             Console.WriteLine("     SLTDownloader.exe --baixar-audio URL");

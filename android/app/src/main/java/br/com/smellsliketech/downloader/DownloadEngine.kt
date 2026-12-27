@@ -1,22 +1,16 @@
 package br.com.smellsliketech.downloader
 
 import android.content.Context
-import android.os.Environment
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 
 class DownloadEngine(private val context: Context) {
-    fun outputDir(): File {
-        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val dir = File(downloads, "SLT Downloader")
+    fun download(url: String, mode: DownloadMode, onProgress: (Float, String) -> Unit): PublishedMedia {
+        val dir = File(context.cacheDir, "downloads")
         if (!dir.exists()) dir.mkdirs()
-        return dir
-    }
-
-    fun download(url: String, mode: DownloadMode, onProgress: (Float, String) -> Unit): File {
-        val dir = outputDir()
         val before = dir.listFiles()?.map { it.absolutePath }?.toSet().orEmpty()
+        val startedAt = System.currentTimeMillis()
         val request = YoutubeDLRequest(url)
         val template = File(dir, "%(title).180B [%(id)s].%(ext)s").absolutePath
         val pluginDir = PluginInstaller.install(context).absolutePath
@@ -26,9 +20,9 @@ class DownloadEngine(private val context: Context) {
         YoutubeDL.getInstance().execute(request) { progress, _, line ->
             onProgress(progress, line ?: "")
         }
-        val created = dir.listFiles()
-            ?.filter { it.absolutePath !in before }
-            ?.maxByOrNull { it.lastModified() }
-        return created ?: dir
+        val file = MediaFiles.pickDownloaded(dir, before, startedAt)
+            ?: error("O download terminou, mas o arquivo de vídeo ou áudio não foi encontrado.")
+        onProgress(100f, "Publicando na galeria...")
+        return GalleryPublisher.publish(context, file, mode == DownloadMode.VIDEO)
     }
 }

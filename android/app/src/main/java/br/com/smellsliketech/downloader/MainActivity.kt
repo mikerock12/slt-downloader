@@ -1,9 +1,9 @@
 package br.com.smellsliketech.downloader
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
-import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
                 var progress by remember { mutableFloatStateOf(0f) }
                 var busy by remember { mutableStateOf(false) }
                 var ready by remember { mutableStateOf(false) }
+                var downloaded by remember { mutableStateOf<PublishedMedia?>(null) }
                 var updateLine by remember { mutableStateOf("0% · Verificando atualização do yt-dlp...") }
                 val scope = rememberCoroutineScope()
 
@@ -96,6 +97,7 @@ class MainActivity : ComponentActivity() {
                         return
                     }
                     busy = true
+                    downloaded = null
                     progress = 0f
                     status = if (mode == DownloadMode.VIDEO) {
                         "Baixando vídeo na melhor qualidade..."
@@ -104,14 +106,15 @@ class MainActivity : ComponentActivity() {
                     }
                     scope.launch {
                         try {
-                            val file = withContext(Dispatchers.IO) {
+                            val media = withContext(Dispatchers.IO) {
                                 engine.download(check.url, mode) { value, line ->
                                     progress = (value / 100f).coerceIn(0f, 1f)
                                     if (line.isNotBlank() && !line.startsWith("WARNING")) status = line
                                 }
                             }
                             progress = 1f
-                            status = "Concluído: ${file.absolutePath}"
+                            downloaded = media
+                            status = "Concluído: ${media.location}"
                         } catch (error: Exception) {
                             status = friendlyError(error.message)
                         } finally {
@@ -193,6 +196,25 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(status, color = Color(0xFFDCDCDC), fontSize = 14.sp)
+                    if (downloaded != null) {
+                        Spacer(Modifier.height(14.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = { openDownloaded(downloaded!!) },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f).height(52.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = orange, contentColor = Color.Black)
+                            ) { Text("Abrir", fontWeight = FontWeight.SemiBold) }
+                            Button(
+                                onClick = { shareDownloaded(downloaded!!) },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f).height(52.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFBA5C), contentColor = Color.Black)
+                            ) { Text("Compartilhar", fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
                     Spacer(Modifier.height(18.dp))
                     Text(
                         "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai e outros sites suportados pelo yt-dlp. Use só com conteúdo que você tem direito de baixar.",
@@ -201,13 +223,32 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Pasta: ${Environment.DIRECTORY_DOWNLOADS}/SLT Downloader",
+                        "Vídeos: Movies/SLT Downloader · Áudios: Music/SLT Downloader",
                         color = Color(0xFFA0A0A0),
                         fontSize = 13.sp
                     )
                 }
             }
         }
+    }
+
+    private fun openDownloaded(media: PublishedMedia) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(media.uri, media.mime)
+            clipData = ClipData.newRawUri(media.name, media.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Abrir"))
+    }
+
+    private fun shareDownloaded(media: PublishedMedia) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = media.mime
+            putExtra(Intent.EXTRA_STREAM, media.uri)
+            clipData = ClipData.newRawUri(media.name, media.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Compartilhar"))
     }
 
     private fun formatUpdate(update: UpdateProgress): String {
