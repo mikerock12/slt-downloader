@@ -9,13 +9,13 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>SLTDownloader</AssemblyName>
     <RootNamespace>SLTDownloader</RootNamespace>
-    <Version>1.0.2</Version>
-    <FileVersion>1.0.2.0</FileVersion>
-    <InformationalVersion>1.0.2</InformationalVersion>
+    <Version>1.1.0</Version>
+    <FileVersion>1.1.0.0</FileVersion>
+    <InformationalVersion>1.1.0</InformationalVersion>
     <Product>SLT Downloader</Product>
     <Company>Smells Like Tech</Company>
     <Copyright>Copyright © 2026 Smells Like Tech</Copyright>
-    <Description>Cole o link e baixe o vídeo ou o áudio na melhor qualidade.</Description>
+    <Description>Baixe vídeos e áudios em fila com qualidade ajustável.</Description>
     <DebugType>embedded</DebugType>
   </PropertyGroup>
   <ItemGroup>

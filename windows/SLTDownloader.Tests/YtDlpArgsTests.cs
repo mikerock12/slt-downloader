@@ -25,14 +25,12 @@ public class YtDlpArgsTests
     }
 
     [Fact]
-    public void AudioExtraiAMelhorFaixaSemRecodificarParaQualidadeBaixa()
+    public void AudioBaixaMelhorFaixaParaConversaoUnica()
     {
         var args = YtDlpArgs.Build(DownloadMode.Audio, "https://example.com/v", @"C:\Downloads", @"C:\plugins");
         Assert.Contains("ba/b", args);
         Assert.Contains("abr,asr,br", args);
-        Assert.Contains("-x", args);
-        Assert.Contains("--audio-quality", args);
-        Assert.Contains("0", args);
+        Assert.DoesNotContain("-x", args);
         Assert.DoesNotContain("--merge-output-format", args);
         Assert.DoesNotContain("--audio-format", args);
     }

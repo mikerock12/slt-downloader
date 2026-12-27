@@ -1,6 +1,17 @@
 package br.com.smellsliketech.downloader
 
 import android.content.ClipData
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.ui.Alignment
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
@@ -21,106 +32,42 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val shared = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        val engine = DownloadEngine(this)
-        setContent {
+        val state by viewModels<QueueModel>()
+        setContent { with(state) {
             val orange = Color(0xFFFF7A1A)
             val bg = Color(0xFF121212)
             MaterialTheme(colorScheme = darkColorScheme(primary = orange, background = bg, surface = bg)) {
-                var url by remember { mutableStateOf(shared) }
-                var status by remember { mutableStateOf("Verificando atualização...") }
-                var progress by remember { mutableFloatStateOf(0f) }
-                var busy by remember { mutableStateOf(false) }
-                var ready by remember { mutableStateOf(false) }
-                var downloaded by remember { mutableStateOf<PublishedMedia?>(null) }
-                var updateLine by remember { mutableStateOf("0% · Verificando atualização do yt-dlp...") }
-                val scope = rememberCoroutineScope()
-
-                LaunchedEffect(Unit) {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            YtDlpUpdater.update(this@MainActivity) { update ->
-                                runOnUiThread {
-                                    progress = (update.percent / 100f).coerceIn(0f, 1f)
-                                    updateLine = formatUpdate(update)
-                                    status = update.message
-                                }
-                            }
-                        }
-                        ready = true
-                        progress = 1f
-                        status = "✓ Atualizado com sucesso. O app pode ser usado."
-                        updateLine = "✓ 100% · Atualizado com sucesso. O app pode ser usado."
-                    } catch (error: Exception) {
-                        ready = true
-                        status = "Não foi possível atualizar agora. O app pode ser usado com a versão instalada."
-                        updateLine = status
+                LaunchedEffect(Unit) { prepare(shared) }
+                val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+                    it?.let { uri -> importList(uri) }
+                }
+                val enabled = ready && !busy
+                var advanced by remember { mutableStateOf<DownloadMode?>(null) }
+                advanced?.let { mode ->
+                    SettingsDialog(mode, settings, { advanced = null }) {
+                        settings = it
+                        advanced = null
                     }
                 }
-
-                fun start(mode: DownloadMode) {
-                    if (!ready) {
-                        status = "Aguarde a atualização terminar."
-                        return
-                    }
-                    val check = UrlGuard.normalize(url)
-                    if (!check.ok) {
-                        status = check.error
-                        return
-                    }
-                    busy = true
-                    downloaded = null
-                    progress = 0f
-                    status = if (mode == DownloadMode.VIDEO) {
-                        "Baixando vídeo na melhor qualidade..."
-                    } else {
-                        "Baixando áudio na melhor qualidade..."
-                    }
-                    scope.launch {
-                        try {
-                            val media = withContext(Dispatchers.IO) {
-                                engine.download(check.url, mode) { value, line ->
-                                    progress = (value / 100f).coerceIn(0f, 1f)
-                                    if (line.isNotBlank() && !line.startsWith("WARNING")) status = line
-                                }
-                            }
-                            progress = 1f
-                            downloaded = media
-                            status = "Concluído: ${media.location}"
-                        } catch (error: Exception) {
-                            status = friendlyError(error.message)
-                        } finally {
-                            busy = false
-                        }
-                    }
+                val queueState = rememberLazyListState()
+                LaunchedEffect(active) {
+                    if (active in rows.indices) queueState.scrollToItem(active)
                 }
 
                 Column(
@@ -137,14 +84,14 @@ class MainActivity : ComponentActivity() {
                     Text("SLT Downloader", color = orange, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Cole o link. Baixe o vídeo na qualidade máxima ou o áudio na qualidade máxima.",
+                        "Cole um link ou importe um TXT com um link por linha.",
                         color = Color(0xFFD2D2D2),
                         fontSize = 15.sp
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(updateLine, color = if (ready) Color(0xFF7DDA8A) else Color(0xFFFFBA5C), fontSize = 14.sp)
                     Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
+                    if (links.isEmpty()) OutlinedTextField(
                         value = url,
                         onValueChange = { url = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -160,34 +107,51 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                     Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = {
-                            val clip = getSystemService(ClipboardManager::class.java)
-                            val text = clip.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()
-                            if (!text.isNullOrBlank()) url = text.trim()
-                        },
-                        enabled = ready && !busy,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF303030), contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Colar") }
-                    Spacer(Modifier.height(16.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { start(DownloadMode.VIDEO) },
-                            enabled = ready && !busy,
-                            modifier = Modifier.weight(1f).height(56.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = orange, contentColor = Color.Black)
-                        ) { Text("Baixar vídeo (máxima)", fontWeight = FontWeight.SemiBold) }
-                        Button(
-                            onClick = { start(DownloadMode.AUDIO) },
-                            enabled = ready && !busy,
-                            modifier = Modifier.weight(1f).height(56.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFBA5C), contentColor = Color.Black)
-                        ) { Text("Baixar áudio (máxima)", fontWeight = FontWeight.SemiBold) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (links.isEmpty()) {
+                            OutlinedButton(onClick = {
+                                val clip = getSystemService(ClipboardManager::class.java)
+                                val text = clip.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)
+                                if (!text.isNullOrBlank()) url = text.toString().trim()
+                            }, enabled = enabled) { Text("Colar") }
+                        } else Text("${links.size} link(s)")
+                        OutlinedButton(onClick = {
+                            if (links.isEmpty()) picker.launch(arrayOf("text/plain", "application/octet-stream"))
+                            else clearList()
+                        }, enabled = enabled, modifier = Modifier.weight(1f)) {
+                            Text(if (links.isEmpty()) "Importar .txt" else "Remover lista")
+                        }
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Quality("Vídeo", videoChoices, settings.resolution, enabled, { advanced = DownloadMode.VIDEO }) {
+                                settings = settings.copy(resolution = it)
+                            }
+                            Button(onClick = { start(DownloadMode.VIDEO) }, enabled = enabled,
+                                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = orange, contentColor = Color.Black)
+                            ) { Text("Baixar ${settings.videoFormat.uppercase()}") }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Quality("Áudio", audioChoices, settings.bitrate, enabled, { advanced = DownloadMode.AUDIO }) {
+                                settings = settings.copy(bitrate = it, sampleRate = if (it == 320) 48000 else 44100, channels = 2)
+                            }
+                            Button(onClick = { start(DownloadMode.AUDIO) }, enabled = enabled,
+                                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFBA5C), contentColor = Color.Black)
+                            ) { Text("Baixar ${settings.audioFormat.uppercase()}") }
+                            Text("${settings.sampleRate} Hz · " + if (settings.channels == 2) "Estéreo" else "Mono",
+                                fontSize = 12.sp, color = Color.LightGray)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled) {
+                        settings = settings.copy(normalize = !settings.normalize)
+                    }) {
+                        Checkbox(settings.normalize, null, enabled = enabled, modifier = Modifier.padding(12.dp))
+                        Text("Normalizar o áudio da lista", fontSize = 14.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.fillMaxWidth(),
@@ -196,7 +160,19 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(status, color = Color(0xFFDCDCDC), fontSize = 14.sp)
-                    if (downloaded != null) {
+                    if (busy && active >= 0) TextButton(onClick = { cancelQueue() }) { Text("Cancelar fila") }
+                    if (rows.isNotEmpty()) {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp), state = queueState) {
+                            itemsIndexed(rows) { index, row ->
+                                Text("${index + 1} · ${row.label}", fontSize = 13.sp,
+                                    color = if (row.media != null && row.media == downloaded) orange else Color.LightGray,
+                                    modifier = Modifier.fillMaxWidth().clickable(!busy && row.media != null) {
+                                        downloaded = row.media
+                                    }.padding(vertical = 7.dp))
+                            }
+                        }
+                    }
+                    if (downloaded != null && !busy) {
                         Spacer(Modifier.height(14.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
@@ -229,7 +205,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-        }
+        } }
     }
 
     private fun openDownloaded(media: PublishedMedia) {
@@ -251,19 +227,4 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(intent, "Compartilhar"))
     }
 
-    private fun formatUpdate(update: UpdateProgress): String {
-        val eta = update.etaSeconds?.takeIf { it > 0 }?.let { seconds ->
-            if (seconds >= 60) " · tempo estimado ${seconds / 60} min ${seconds % 60} s"
-            else " · tempo estimado ${seconds} s"
-        }.orEmpty()
-        return "${update.percent.toInt()}%$eta · ${update.message}"
-    }
-
-    private fun friendlyError(message: String?): String {
-        val text = message.orEmpty()
-        val line = text.lineSequence().map { it.trim() }.lastOrNull {
-            it.startsWith("ERROR") || it.contains("login", ignoreCase = true) || it.contains("not available", ignoreCase = true)
-        }
-        return line ?: text.ifBlank { "O download falhou. Confira o link e tente de novo." }
-    }
 }

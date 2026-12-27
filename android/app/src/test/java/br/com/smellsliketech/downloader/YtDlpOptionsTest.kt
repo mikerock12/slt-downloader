@@ -20,8 +20,7 @@ class YtDlpOptionsTest {
         val options = YtDlpOptions.apply(DownloadMode.AUDIO, "/sdcard/Download/%(title)s.%(ext)s")
         assertTrue(options.contains("-f" to "ba/b"))
         assertTrue(options.contains("-S" to "abr,asr,br"))
-        assertTrue(options.contains("-x" to null))
-        assertEquals("0", options.first { it.first == "--audio-quality" }.second)
+        assertTrue(options.none { it.first == "-x" })
         assertTrue(options.none { it.first == "--audio-format" })
     }
 }
