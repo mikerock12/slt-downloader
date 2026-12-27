@@ -2,12 +2,14 @@ namespace SLTDownloader;
 
 internal static class YtDlpArgs
 {
-    public static IReadOnlyList<string> Build(DownloadMode mode, string url, string outputDirectory, string ffmpegDirectory)
+    public static IReadOnlyList<string> Build(DownloadMode mode, string url, string outputDirectory, string ffmpegDirectory, DownloadSettings? settings = null)
     {
-        var output = Path.Combine(outputDirectory, "%(title).180B [%(id)s].%(ext)s");
+        settings ??= new();
+        var output = Path.Combine(outputDirectory, "%(title).125B [%(id)s].%(ext)s");
         var args = new List<string>
         {
-            "--no-playlist",
+            "--ignore-config", "--no-playlist",
+            "--encoding", "utf-8",
             "--newline",
             "--no-mtime",
             "--windows-filenames",
@@ -24,18 +26,16 @@ internal static class YtDlpArgs
         {
             args.AddRange([
                 "-f", "bv*+ba/b",
-                "-S", "res,fps,hdr,br,vbr,abr",
-                "--merge-output-format", "mp4",
-                "--remux-video", "mp4"
+                "-S", (settings.Resolution == 0 ? "res" : $"res:{settings.Resolution}") + ",fps,hdr,br,vbr,abr",
+                "--merge-output-format", settings.VideoFormat,
+                "--remux-video", settings.VideoFormat
             ]);
         }
         else
         {
             args.AddRange([
                 "-f", "ba/b",
-                "-S", "abr,asr,br",
-                "-x",
-                "--audio-quality", "0"
+                "-S", "abr,asr,br"
             ]);
         }
 

@@ -19,128 +19,208 @@ internal sealed class MainForm : Form
     private CancellationTokenSource? _cts;
     private string? _lastFile;
 
+
+    private readonly ComboBox _videoQuality = Choice("Baixa · 360p", "Média · 720p", "Alta · máxima", "480p", "1080p", "1440p", "2160p");
+    private readonly ComboBox _audioQuality = Choice("Baixa · 96 kbps", "Média · 192 kbps", "Alta · 320 kbps", "128 kbps", "160 kbps", "224 kbps", "256 kbps");
+    private readonly CheckBox _normalize = new() { Text = "Normalizar o áudio da lista  ·  −16 LUFS", AutoSize = true };
+    private readonly Button _import = new(), _videoMore = new(), _audioMore = new();
+    private readonly ListBox _queue = new()
+    {
+        BackColor = Color.FromArgb(32, 32, 32), ForeColor = Color.White,
+        BorderStyle = BorderStyle.None, IntegralHeight = false, HorizontalScrollbar = true
+    };
+    private List<string>? _links;
+    private string?[] _files = [];
+    private DownloadSettings _settings = new();
+
     public MainForm()
     {
         _engine = new DownloadEngine(_plugins);
         Text = "SLT Downloader";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(640, 500);
-        Size = new Size(720, 560);
         BackColor = Color.FromArgb(18, 18, 18);
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 10.5f);
-        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { /* ícone opcional em debug */ }
-
-        var title = new Label
-        {
-            Text = "SLT Downloader",
-            Font = new Font("Segoe UI Semibold", 22f),
-            ForeColor = Color.FromArgb(255, 122, 26),
-            AutoSize = true,
-            Location = new Point(28, 40)
-        };
-        var subtitle = new Label
-        {
-            Text = "Cole o link. Baixe o vídeo na qualidade máxima ou o áudio na qualidade máxima.",
-            AutoSize = true,
-            ForeColor = Color.FromArgb(210, 210, 210),
-            Location = new Point(30, 82)
-        };
-
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        MinimumSize = new Size(640, 580);
+        ClientSize = new Size(720, 610);
+        AutoScroll = true;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        var orange = Color.FromArgb(255, 122, 26);
+        var gold = Color.FromArgb(255, 186, 92);
+        var gray = Color.FromArgb(48, 48, 48);
+        var title = new Label { Text = Text, Font = new Font("Segoe UI Semibold", 22f), ForeColor = orange, AutoSize = true };
+        var subtitle = new Label { Text = "Cole um link ou importe um TXT com um link por linha.", AutoSize = true };
         _url.PlaceholderText = "https://...";
-        _url.Location = new Point(30, 130);
-        _url.Width = 520;
-        _url.Height = 36;
         _url.BackColor = Color.FromArgb(32, 32, 32);
         _url.ForeColor = Color.White;
         _url.BorderStyle = BorderStyle.FixedSingle;
-        _url.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-
-        StyleButton(_paste, "Colar", Color.FromArgb(48, 48, 48), Color.White);
-        _paste.Location = new Point(560, 128);
-        _paste.Size = new Size(120, 36);
-        _paste.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        StyleButton(_paste, "Colar", gray, Color.White);
+        StyleButton(_import, "Importar .txt", gray, Color.White);
+        StyleButton(_videoMore, "•••", gray, Color.White);
+        StyleButton(_audioMore, "•••", gray, Color.White);
+        _videoMore.AccessibleName = "Ajustes de vídeo";
+        _audioMore.AccessibleName = "Ajustes de áudio";
+        _videoQuality.AccessibleName = "Qualidade de vídeo";
+        _audioQuality.AccessibleName = "Qualidade de áudio";
+        _videoQuality.SelectedIndex = _audioQuality.SelectedIndex = 2;
+        _audioQuality.SelectedIndexChanged += (_, _) =>
+        {
+            if (_audioQuality.SelectedIndex < 3)
+                _settings = _settings with { SampleRate = _audioQuality.SelectedIndex == 2 ? 48000 : 44100, Channels = 2 };
+            ShowFormats();
+        };
         _paste.Click += (_, _) => PasteUrl();
-
-        StyleButton(_video, "Baixar vídeo (máxima)", Color.FromArgb(255, 122, 26), Color.Black);
-        _video.Location = new Point(30, 188);
-        _video.Size = new Size(320, 56);
-        _video.Font = new Font("Segoe UI Semibold", 13f);
-        _video.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _import.Click += (_, _) => Import();
+        _videoMore.Click += (_, _) => Advanced(true);
+        _audioMore.Click += (_, _) => Advanced(false);
+        StyleButton(_video, "", orange, Color.Black);
+        StyleButton(_audio, "", gold, Color.Black);
+        ShowFormats();
         _video.Click += async (_, _) => await StartAsync(DownloadMode.Video);
-
-        StyleButton(_audio, "Baixar áudio (máxima)", Color.FromArgb(255, 186, 92), Color.Black);
-        _audio.Location = new Point(360, 188);
-        _audio.Size = new Size(320, 56);
-        _audio.Font = new Font("Segoe UI Semibold", 13f);
-        _audio.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _audio.Click += async (_, _) => await StartAsync(DownloadMode.Audio);
-
-        _progress.Location = new Point(30, 268);
-        _progress.Size = new Size(650, 18);
-        _progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _progress.Minimum = 0;
-        _progress.Maximum = 100;
-
-        _status.Location = new Point(30, 298);
-        _status.Size = new Size(650, 48);
-        _status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _status.ForeColor = Color.FromArgb(220, 220, 220);
-        _status.Text = "Pronto. Os arquivos vão para Downloads\\SLT Downloader.";
-
-        StyleButton(_openFile, "Abrir arquivo", Color.FromArgb(255, 122, 26), Color.Black);
-        _openFile.Location = new Point(30, 358);
-        _openFile.Size = new Size(160, 40);
-        _openFile.Enabled = false;
+        StyleButton(_openFile, "Abrir arquivo", orange, Color.Black);
+        StyleButton(_share, "Compartilhar", gold, Color.Black);
+        StyleButton(_open, "Abrir pasta", gray, Color.White);
         _openFile.Click += (_, _) => OpenDownloadedFile();
-
-        StyleButton(_share, "Compartilhar", Color.FromArgb(255, 186, 92), Color.Black);
-        _share.Location = new Point(200, 358);
-        _share.Size = new Size(160, 40);
-        _share.Enabled = false;
         _share.Click += (_, _) => ShareDownloadedFile();
-
-        StyleButton(_open, "Abrir pasta", Color.FromArgb(48, 48, 48), Color.White);
-        _open.Location = new Point(370, 358);
-        _open.Size = new Size(160, 40);
         _open.Click += (_, _) => OpenOutput();
-
-        _hint.Location = new Point(30, 400);
-        _hint.Size = new Size(650, 60);
-        _hint.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
-        _hint.ForeColor = Color.FromArgb(160, 160, 160);
-        _hint.Text = "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai e outros sites suportados pelo yt-dlp. Use só com conteúdo que você tem direito de baixar.";
-
-        Controls.AddRange([title, subtitle, _url, _paste, _video, _audio, _progress, _status, _openFile, _share, _open, _hint]);
-        Resize += (_, _) => LayoutButtons();
+        _queue.SelectedIndexChanged += (_, _) =>
+        {
+            if (_queue.SelectedIndex is int i && i >= 0 && i < _files.Length)
+                _lastFile = _files[i];
+            UpdateFileButtons();
+        };
+        _hint.ForeColor = Color.Silver;
+        _hint.Text = "Downloads\\SLT Downloader  ·  Selecione um item concluído para abrir ou compartilhar.\nUse apenas conteúdo que você tem direito de baixar.";
+        _status.AutoEllipsis = true;
+        _status.UseMnemonic = false;
+        const AnchorStyles left = AnchorStyles.Top | AnchorStyles.Left;
+        const AnchorStyles right = AnchorStyles.Top | AnchorStyles.Right;
+        const AnchorStyles stretch = left | right;
+        const AnchorStyles bottom = AnchorStyles.Bottom | AnchorStyles.Left;
+        void Put(Control c, int x, int y, int width, int height, AnchorStyles anchor = left)
+        {
+            c.SetBounds(x, y, width, height);
+            c.Anchor = anchor;
+            Controls.Add(c);
+        }
+        Put(title, 23, 23, 400, 46);
+        Put(subtitle, 28, 70, 620, 25);
+        Put(_url, 28, 110, 422, 32, stretch);
+        Put(_paste, 460, 105, 82, 36, right);
+        Put(_import, 552, 105, 140, 36, right);
+        Put(_videoQuality, 28, 164, 268, 32, stretch);
+        Put(_videoMore, 304, 161, 48, 34, right);
+        Put(_audioQuality, 368, 164, 268, 32, right);
+        Put(_audioMore, 644, 161, 48, 34, right);
+        Put(_video, 28, 205, 324, 48, stretch);
+        Put(_audio, 368, 205, 324, 48, right);
+        Put(_normalize, 28, 263, 520, 28);
+        Put(_progress, 28, 300, 664, 12, stretch);
+        Put(_status, 28, 321, 664, 45, stretch);
+        Put(_queue, 28, 370, 664, 116, stretch | AnchorStyles.Bottom);
+        Put(_openFile, 28, 500, 160, 40, bottom);
+        Put(_share, 198, 500, 160, 40, bottom);
+        Put(_open, 368, 500, 160, 40, bottom);
+        Put(_hint, 28, 552, 664, 54, bottom | AnchorStyles.Right);
         Shown += async (_, _) => await PreparePluginsAsync();
-        LayoutButtons();
+        FormClosing += (_, _) => _cts?.Cancel();
         AllowDrop = true;
         DragEnter += (_, e) =>
         {
-            if (e.Data?.GetDataPresent(DataFormats.Text) == true)
-                e.Effect = DragDropEffects.Copy;
+            if (_url.Enabled && e.Data?.GetDataPresent(DataFormats.Text) == true) e.Effect = DragDropEffects.Copy;
         };
         DragDrop += (_, e) =>
         {
-            if (e.Data?.GetData(DataFormats.Text) is string text)
-                _url.Text = text.Trim();
+            if (_url.Enabled && e.Data?.GetData(DataFormats.Text) is string text) _url.Text = text.Trim();
         };
     }
 
-    private void LayoutButtons()
+    private static ComboBox Choice(params string[] items)
     {
-        var width = ClientSize.Width;
-        _url.Width = Math.Max(280, width - 190);
-        _paste.Left = width - 150;
-        var half = (width - 70) / 2;
-        _video.Width = half;
-        _audio.Left = 40 + half;
-        _audio.Width = half;
-        _progress.Width = width - 60;
-        _status.Width = width - 60;
-        _hint.Width = width - 60;
-        _hint.Top = ClientSize.Height - 80;
+        var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat };
+        box.Items.AddRange(items);
+        return box;
+    }
+
+    private void ShowFormats()
+    {
+        _video.Text = $"Baixar vídeo · {_settings.VideoFormat.ToUpperInvariant()}";
+        _audio.Text = $"Baixar áudio · {_settings.AudioFormat.ToUpperInvariant()} · {_settings.SampleRate / 1000.0:0.#} kHz · {(_settings.Channels == 2 ? "estéreo" : "mono")}";
+    }
+
+    private void Advanced(bool video)
+    {
+        using var dialog = new Form
+        {
+            Text = video ? "Ajustes de vídeo" : "Ajustes de áudio", StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            AutoScaleMode = AutoScaleMode.Dpi, AutoScaleDimensions = new SizeF(96, 96),
+            Font = Font, BackColor = BackColor, ForeColor = ForeColor, ClientSize = new Size(390, video ? 184 : 280)
+        };
+        ComboBox Field(string label, int row, string value, params string[] values)
+        {
+            int y = 20 + row * 48;
+            dialog.Controls.Add(new Label { Text = label, AutoSize = true, Location = new Point(18, y + 3) });
+            var box = Choice(values);
+            box.SetBounds(164, y, 206, 34);
+            box.SelectedItem = value;
+            dialog.Controls.Add(box);
+            return box;
+        }
+        var format = video ? Field("Formato", 0, _settings.VideoFormat, "mp4", "mkv")
+            : Field("Formato", 0, _settings.AudioFormat, "mp3", "m4a");
+        var quality = video ? _videoQuality : _audioQuality;
+        var value = Field(video ? "Resolução" : "Taxa de bits", 1, quality.Text, quality.Items.Cast<string>().ToArray());
+        var rate = video ? null : Field("Amostragem (Hz)", 2, _settings.SampleRate.ToString(), "44100", "48000");
+        var channels = video ? null : Field("Canais", 3, _settings.Channels == 2 ? "Estéreo" : "Mono", "Mono", "Estéreo");
+        var apply = new Button { DialogResult = DialogResult.OK, Bounds = new Rectangle(204, dialog.ClientSize.Height - 60, 166, 40) };
+        StyleButton(apply, "Aplicar", _video.BackColor, Color.Black);
+        dialog.Controls.Add(apply);
+        dialog.AcceptButton = apply;
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        quality.SelectedIndex = value.SelectedIndex;
+        _settings = video ? _settings with { VideoFormat = format.Text }
+            : _settings with { AudioFormat = format.Text, SampleRate = int.Parse(rate!.Text), Channels = channels!.SelectedIndex + 1 };
+        ShowFormats();
+    }
+
+    private void Import()
+    {
+        if (_links != null)
+        {
+            _links = null;
+            _import.Text = "Importar .txt";
+            _queue.Items.Clear();
+            _status.Text = "Cole um link ou importe outra lista.";
+            SetBusy(false);
+            return;
+        }
+        using var dialog = new OpenFileDialog { Filter = "Lista de links (*.txt)|*.txt" };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var (links, invalid) = LinkList.Parse(File.ReadLines(dialog.FileName));
+            _status.Text = $"{links.Count} link(s) · {invalid} entrada(s) inválida(s) ignorada(s).";
+            if (links.Count == 0) return;
+            _links = links;
+            _import.Text = "Remover lista";
+            _url.Clear();
+            _progress.Value = 0;
+            ResetQueue(links);
+            SetBusy(false);
+        }
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    private void ResetQueue(List<string> links)
+    {
+        _lastFile = null;
+        _files = new string?[links.Count];
+        _queue.Items.Clear();
+        _queue.Items.AddRange(links.Select((link, i) => $"{i + 1} · Aguardando · {link}").ToArray());
     }
 
     private static void StyleButton(Button button, string text, Color back, Color fore)
@@ -214,58 +294,86 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (!UrlGuard.TryNormalize(_url.Text, out var url, out var error))
+        var links = _links;
+        if (links == null)
         {
-            _status.Text = error;
-            return;
+            if (!UrlGuard.TryNormalize(_url.Text, out var url, out var error))
+            {
+                _status.Text = error;
+                return;
+            }
+            links = [url];
         }
 
-        _cts = new CancellationTokenSource();
-        SetBusy(true, mode == DownloadMode.Video ? "Baixando vídeo na melhor qualidade..." : "Baixando áudio na melhor qualidade...");
-        _video.Text = "Cancelar";
-        _audio.Enabled = false;
+        var settings = _settings with
+        {
+            Resolution = DownloadSettings.Resolutions[_videoQuality.SelectedIndex],
+            Bitrate = DownloadSettings.Bitrates[_audioQuality.SelectedIndex],
+            Normalize = _normalize.Checked
+        };
+        ResetQueue(links);
+        using var cts = _cts = new CancellationTokenSource();
+        SetBusy(true);
+        _video.Text = "Cancelar fila";
+        var done = 0;
+        int i = 0;
         try
         {
-            await _plugins.EnsureAsync(new Progress<string>(msg => _status.Text = msg), _cts.Token);
-            var progress = new Progress<DownloadProgress>(p =>
+            for (; i < links.Count; i++)
             {
-                if (p.Percent >= 0)
-                    _progress.Value = (int)Math.Clamp(Math.Round(p.Percent), 0, 100);
-                _status.Text = p.Message;
-            });
-            _lastFile = await _engine.DownloadAsync(url, mode, progress, _cts.Token);
-            _progress.Value = 100;
-            _status.Text = "Concluído: " + _lastFile;
-            UpdateFileButtons();
+                cts.Token.ThrowIfCancellationRequested();
+                var index = i;
+                var prefix = $"{i + 1}/{links.Count} · ";
+                _progress.Value = 0;
+                _queue.SelectedIndex = i;
+                _status.Text = prefix + "Preparando…";
+                _queue.Items[i] = $"{i + 1} · Baixando · {links[i]}";
+                var progress = new Progress<DownloadProgress>(p =>
+                {
+                    if (_cts != cts || i != index || IsDisposed) return;
+                    if (p.Percent >= 0) _progress.Value = Math.Clamp((int)p.Percent, 0, 100);
+                    _status.Text = prefix + p.Message;
+                });
+                try
+                {
+                    var path = await _engine.DownloadAsync(links[i], mode, progress, cts.Token, settings);
+                    _files[i] = path;
+                    _queue.Items[i] = $"{i + 1} · 100% · {Path.GetFileName(path)}";
+                    done++;
+                    _progress.Value = 100;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _queue.Items[i] = $"{i + 1} · Falha · {ex.Message} · {links[i]}";
+                    _status.Text = ex.Message;
+                }
+            }
+            if (links.Count > 1 || done > 0)
+                _status.Text = $"Fila finalizada · {done} concluído(s) · {links.Count - done} falha(s).";
         }
         catch (OperationCanceledException)
         {
-            _status.Text = "Download cancelado.";
-        }
-        catch (Exception ex)
-        {
-            _status.Text = ex.Message;
+            for (; i < links.Count; i++) _queue.Items[i] = $"{i + 1} · Cancelado · {links[i]}";
+            _status.Text = $"Fila cancelada · {done} concluído(s).";
         }
         finally
         {
-            _cts.Dispose();
             _cts = null;
-            _video.Text = "Baixar vídeo (máxima)";
+            _queue.SelectedIndex = Array.FindLastIndex(_files, f => f != null);
+            _lastFile = _files.LastOrDefault(f => f != null);
+            ShowFormats();
             SetBusy(false);
         }
     }
 
     private void SetBusy(bool busy, string? status = null)
     {
-        _url.Enabled = _ready && (!busy || _cts is not null);
-        _paste.Enabled = _ready && !busy;
-        _audio.Enabled = _ready && !busy;
+        _url.Enabled = _paste.Enabled = _ready && !busy && _links == null;
+        _videoMore.Enabled = _audioMore.Enabled = _videoQuality.Enabled = _audioQuality.Enabled =
+            _import.Enabled = _normalize.Enabled = _audio.Enabled = _ready && !busy;
         _video.Enabled = _ready;
         UpdateFileButtons();
-        if (!busy)
-            _video.Text = "Baixar vídeo (máxima)";
-        if (status is not null)
-            _status.Text = status;
+        if (status is not null) _status.Text = status;
         UseWaitCursor = busy && _cts is null;
     }
 

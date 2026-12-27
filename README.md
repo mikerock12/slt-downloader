@@ -1,14 +1,22 @@
 # SLT Downloader
 
-Cole o link e baixe o vídeo na qualidade máxima ou o áudio na qualidade máxima. Só essas duas opções.
+Versão 1.1.0 · Windows e Android · Smells Like Tech
 
-Versão 1.0.2 · Windows e Android · Smells Like Tech
+## Baixar um arquivo ou uma lista
 
-## O que faz
+1. Cole o link ou escolha **Importar .txt**. Salve o TXT em UTF-8, com um link HTTP ou HTTPS por linha. Linhas em branco e comentários iniciados por # são ignorados. A ordem e as repetições são mantidas.
+2. Escolha a qualidade. Em **•••**, ajuste o formato e os parâmetros. Para nivelar a lista, marque **Normalizar o áudio da lista** antes de baixar o áudio.
+3. Escolha o botão de vídeo ou áudio. O app processa um link por vez e mostra a posição, a porcentagem e o tempo restante da etapa quando há dados suficientes. A conversão tem seu próprio progresso.
+4. Se um link falhar, a fila continua. Selecione um item concluído para abrir ou compartilhar. Cancelar a fila preserva os arquivos já finalizados. No Android, mantenha o app aberto até o fim.
 
-- Uma caixa para colar o link
-- **Baixar vídeo (máxima):** melhor imagem + melhor áudio disponíveis
-- **Baixar áudio (máxima):** melhor faixa de áudio, sem recodificar para qualidade baixa
+| Qualidade | Vídeo MP4 | Áudio MP3 estéreo |
+| --- | --- | --- |
+| Baixa | Até 360p | 96 kbps · 44,1 kHz |
+| Média | Até 720p | 192 kbps · 44,1 kHz |
+| Alta | Melhor resolução disponível | 320 kbps · 48 kHz |
+
+Em **•••**, também há MKV, limites de 480p a 2160p, áudio M4A (AAC), outras taxas de bits, 44,1 ou 48 kHz e mono ou estéreo. O limite de vídeo considera o lado menor da imagem. A conversão não recupera detalhes ausentes na fonte. A normalização opcional usa o filtro loudnorm do FFmpeg com alvo de −16 LUFS por faixa e pico verdadeiro de −1,5 dBTP. O resultado pode variar com o material.
+
 - Destino no Windows: `Downloads\SLT Downloader`
 - No Android, o vídeo entra em `Movies/SLT Downloader` e o áudio em `Music/SLT Downloader`, para aparecer na galeria
 - Depois do download, botões para abrir ou compartilhar o vídeo ou o áudio
@@ -32,10 +40,10 @@ Use somente com conteúdo que você tem direito de baixar. Posts privados, lives
 
 Ao abrir, o app atualiza o yt-dlp em segundo plano, mostra a porcentagem e o tempo estimado, e libera o uso com um ✓ quando a atualização termina.
 
-Os arquivos oficiais ficam na [release v1.0.2](https://github.com/mikerock12/slt-downloader/releases/tag/v1.0.2):
+Os arquivos oficiais ficam na [release v1.1.0](https://github.com/mikerock12/slt-downloader/releases/tag/v1.1.0):
 
-- `SLT-Downloader-Windows-1.0.2.exe`
-- `SLT-Downloader-Android-1.0.2.apk`
+- `SLT-Downloader-Windows-1.1.0.exe`
+- `SLT-Downloader-Android-1.1.0.apk`
 - `SHA256SUMS.txt`
 
 O executável Windows não tem assinatura digital comercial. O APK é instalado fora da Play Store.

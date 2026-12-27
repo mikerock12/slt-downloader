@@ -1,7 +1,8 @@
 package br.com.smellsliketech.downloader
 
 object YtDlpOptions {
-    fun apply(mode: DownloadMode, outputTemplate: String, pluginDir: String? = null): List<Pair<String, String?>> {
+    fun apply(mode: DownloadMode, outputTemplate: String, pluginDir: String? = null,
+              settings: DownloadSettings = DownloadSettings()): List<Pair<String, String?>> {
         val options = mutableListOf(
             "--no-playlist" to null,
             "--newline" to null,
@@ -14,14 +15,12 @@ object YtDlpOptions {
         }
         if (mode == DownloadMode.VIDEO) {
             options += "-f" to "bv*+ba/b"
-            options += "-S" to "res,fps,hdr,br,vbr,abr"
-            options += "--merge-output-format" to "mp4"
-            options += "--remux-video" to "mp4"
+            options += "-S" to ((if (settings.resolution == 0) "res" else "res:${settings.resolution}") + ",fps,hdr,br,vbr,abr")
+            options += "--merge-output-format" to settings.videoFormat
+            options += "--remux-video" to settings.videoFormat
         } else {
             options += "-f" to "ba/b"
             options += "-S" to "abr,asr,br"
-            options += "-x" to null
-            options += "--audio-quality" to "0"
         }
         return options
     }

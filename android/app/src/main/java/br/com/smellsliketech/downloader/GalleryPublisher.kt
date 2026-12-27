@@ -35,11 +35,6 @@ object GalleryPublisher {
         }
         val folder = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
         val relative = "$folder/SLT Downloader"
-        resolver.delete(
-            collection,
-            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?",
-            arrayOf(file.name, "$relative/")
-        )
         val pending = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -48,13 +43,20 @@ object GalleryPublisher {
         }
         val uri = resolver.insert(collection, pending)
             ?: error("Não foi possível publicar o arquivo na galeria.")
-        resolver.openOutputStream(uri)?.use { output ->
-            file.inputStream().use { input -> input.copyTo(output) }
-        } ?: error("Não foi possível gravar o arquivo na galeria.")
-        val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        resolver.update(uri, ready, null, null)
+        try {
+            resolver.openOutputStream(uri)?.use { output ->
+                file.inputStream().use { input -> input.copyTo(output) }
+            } ?: error("Não foi possível gravar o arquivo na galeria.")
+            val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            check(resolver.update(uri, ready, null, null) > 0)
+        } catch (error: Exception) {
+            resolver.delete(uri, null, null)
+            throw error
+        }
+        val name = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: file.name
         file.delete()
-        return PublishedMedia(uri, file.name, mime, "$relative/${file.name}")
+        return PublishedMedia(uri, name, mime, "$relative/$name")
     }
 
     private fun publishLegacy(context: Context, file: File, video: Boolean, mime: String): PublishedMedia {
@@ -63,8 +65,10 @@ object GalleryPublisher {
         )
         val dir = File(root, "SLT Downloader")
         if (!dir.exists()) dir.mkdirs()
-        val dest = File(dir, file.name)
-        file.copyTo(dest, overwrite = true)
+        var dest = File(dir, file.name)
+        var n = 2
+        while (dest.exists()) dest = File(dir, "${file.nameWithoutExtension} (${n++}).${file.extension}")
+        file.copyTo(dest)
         file.delete()
         MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
         val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", dest)

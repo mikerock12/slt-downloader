@@ -1,18 +1,18 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace SLTDownloader;
 
 internal sealed class DownloadEngine
 {
-    private static readonly Regex Percent = new(@"(\d{1,3}(?:\.\d+)?)%", RegexOptions.Compiled);
     private readonly PluginManager _plugins;
 
-    public DownloadEngine(PluginManager plugins)
+    private readonly string _directory;
+
+    public DownloadEngine(PluginManager plugins, string? directory = null)
     {
         _plugins = plugins;
+        _directory = directory ?? DefaultOutputDirectory;
     }
 
     public static string DefaultOutputDirectory =>
@@ -22,16 +22,51 @@ internal sealed class DownloadEngine
         string url,
         DownloadMode mode,
         IProgress<DownloadProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DownloadSettings? options = null)
     {
-        Directory.CreateDirectory(DefaultOutputDirectory);
-        var before = Snapshot(DefaultOutputDirectory);
-        var startedUtc = DateTime.UtcNow;
+        var settings = options ?? new();
+        Directory.CreateDirectory(_directory);
+        // A pasta isolada impede que uma conversão reutilize a saída de outra qualidade.
+        var dir = Directory.CreateDirectory(Path.Combine(_directory, ".slt-" + Guid.NewGuid().ToString("N")[..10]));
+        try
+        {
+            var args = YtDlpArgs.Build(mode, url, dir.FullName, PluginManager.PluginDirectory, settings);
+            await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+            var file = dir.GetFiles().SingleOrDefault(f => MediaFiles.IsMedia(f.Name))?.FullName
+                ?? throw new InvalidOperationException("O arquivo baixado não foi encontrado.");
+            var name = Path.GetFileNameWithoutExtension(file);
+            var format = mode == DownloadMode.Audio ? settings.AudioFormat : settings.VideoFormat;
+            if (mode == DownloadMode.Audio || settings.Resolution > 0)
+            {
+                var output = Path.Combine(dir.FullName, "result." + format);
+                var stage = mode == DownloadMode.Audio && settings.Normalize ? "Normalizando áudio" : "Convertendo";
+                progress?.Report(new(0, stage + "…"));
+                string[] convert = ["-nostdin", "-i", file, .. settings.ConvertArgs(mode), "-progress", "pipe:1", output];
+                await RunAsync(_plugins.FfmpegPath, convert, dir.FullName, progress, cancellationToken, stage);
+                file = output;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            var dest = Path.Combine(_directory, $"{name}.{format}");
+            for (int n = 2; File.Exists(dest); n++)
+                dest = Path.Combine(_directory, $"{name} ({n}).{format}");
+            File.Move(file, dest);
+            return dest;
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
 
+    private static async Task RunAsync(string executable, IEnumerable<string> args, string directory,
+        IProgress<DownloadProgress>? progress, CancellationToken cancellationToken, string? stage = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo
         {
-            FileName = _plugins.YtDlpPath,
-            WorkingDirectory = DefaultOutputDirectory,
+            FileName = executable,
+            WorkingDirectory = directory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -40,22 +75,23 @@ internal sealed class DownloadEngine
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        foreach (var arg in YtDlpArgs.Build(mode, url, DefaultOutputDirectory, PluginManager.PluginDirectory))
+        foreach (var arg in args)
             start.ArgumentList.Add(arg);
 
         using var process = new Process { StartInfo = start, EnableRaisingEvents = true };
         var stderr = new StringBuilder();
-        process.OutputDataReceived += (_, e) => ReportLine(e.Data, progress);
+        var tracker = new ProgressTracker(stage);
+        process.OutputDataReceived += (_, e) => tracker.Report(e.Data, progress);
         process.ErrorDataReceived += (_, e) =>
         {
             if (string.IsNullOrWhiteSpace(e.Data))
                 return;
             stderr.AppendLine(e.Data);
-            ReportLine(e.Data, progress);
+            tracker.Report(e.Data, progress);
         };
 
         if (!process.Start())
-            throw new InvalidOperationException("Não foi possível iniciar o yt-dlp.");
+            throw new InvalidOperationException("Não foi possível iniciar o processo.");
 
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -73,7 +109,7 @@ internal sealed class DownloadEngine
             }
         }))
         {
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await process.WaitForExitAsync().ConfigureAwait(false);
         }
 
         if (cancellationToken.IsCancellationRequested)
@@ -85,39 +121,6 @@ internal sealed class DownloadEngine
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(detail)
                 ? "O download falhou. Confira o link e tente de novo."
                 : ShortError(detail));
-        }
-
-        var downloaded = MediaFiles.PickDownloaded(DefaultOutputDirectory, before, startedUtc);
-        if (downloaded is null)
-            throw new InvalidOperationException("O download terminou, mas o arquivo de vídeo ou áudio não foi encontrado.");
-
-        progress?.Report(new DownloadProgress(100, "Download concluído."));
-        return downloaded;
-    }
-
-    private static HashSet<string> Snapshot(string directory) =>
-        Directory.Exists(directory)
-            ? Directory.GetFiles(directory).ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-    private static void ReportLine(string? line, IProgress<DownloadProgress>? progress)
-    {
-        if (string.IsNullOrWhiteSpace(line) || progress is null)
-            return;
-
-        var match = Percent.Match(line);
-        if (match.Success &&
-            double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
-        {
-            progress.Report(new DownloadProgress(Math.Clamp(value, 0, 100), line.Trim()));
-            return;
-        }
-
-        if (line.Contains("[Merger]", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("[ExtractAudio]", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("Destination", StringComparison.OrdinalIgnoreCase))
-        {
-            progress.Report(new DownloadProgress(-1, line.Trim()));
         }
     }
 
