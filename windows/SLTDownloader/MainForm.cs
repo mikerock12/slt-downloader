@@ -111,7 +111,7 @@ internal sealed class MainForm : Form
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Não foi possível ler a pasta salva"); }
         _folderLabel.Text = "Salvar em  ·  " + _directory;
         _hint.ForeColor = Color.Silver;
-        _hint.Text = "Selecione um item concluído para abrir ou compartilhar.\nUse apenas conteúdo que você tem direito de baixar.";
+        _hint.Text = "YouTube, redes sociais, Spotify, Deezer, Apple Music, TIDAL e outros streamings.\nUse apenas conteúdo que você tem direito de baixar para backups pessoais.";
         _status.AutoEllipsis = true;
         _status.UseMnemonic = false;
         const AnchorStyles left = AnchorStyles.Top | AnchorStyles.Left;
@@ -270,14 +270,20 @@ internal sealed class MainForm : Form
     private async Task PreparePluginsAsync()
     {
         _ready = false;
-        SetBusy(true, "Verificando atualização...");
+        SetBusy(true, "Verificando atualização dos plugins...");
+        string? finalMessage = null;
         try
         {
-            var progress = new Progress<UpdateProgress>(ShowUpdate);
+            var progress = new Progress<UpdateProgress>(update =>
+            {
+                ShowUpdate(update);
+                if (update.Done)
+                    finalMessage = update.Message;
+            });
             await _plugins.EnsureAsync(progress, CancellationToken.None);
             _ready = true;
             _progress.Value = 100;
-            _status.Text = "✓ Atualizado com sucesso. O app pode ser usado.";
+            _status.Text = "✓ " + (finalMessage ?? "Todos os plugins atualizados. O app pode ser usado.");
         }
         catch (Exception ex)
         {
@@ -337,10 +343,48 @@ internal sealed class MainForm : Form
             Bitrate = DownloadSettings.Bitrates[_audioQuality.SelectedIndex],
             Normalize = _normalize.Checked
         };
-        ResetQueue(links);
         using var cts = _cts = new CancellationTokenSource();
         SetBusy(true);
         _video.Text = "Cancelar fila";
+
+        if (links.Any(DownloadEngine.IsAudioCollectionUrl))
+        {
+            _status.Text = "Lendo faixas do álbum/playlist…";
+            var expanded = new List<string>();
+            try
+            {
+                foreach (var link in links)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    if (DownloadEngine.IsAudioCollectionUrl(link))
+                    {
+                        var tracks = await engine.ExpandCollectionAsync(link, cts.Token);
+                        if (tracks.Count > 0) expanded.AddRange(tracks);
+                        else expanded.Add(link);
+                    }
+                    else expanded.Add(link);
+                }
+                links = expanded;
+            }
+            catch (OperationCanceledException)
+            {
+                _cts = null;
+                _status.Text = "Leitura da coleção cancelada.";
+                ShowFormats();
+                SetBusy(false);
+                return;
+            }
+            catch (Exception ex)
+            {
+                _cts = null;
+                _status.Text = ex.Message;
+                ShowFormats();
+                SetBusy(false);
+                return;
+            }
+        }
+
+        ResetQueue(links);
         var done = 0;
         int i = 0;
         try
@@ -494,8 +538,8 @@ internal sealed class MainForm : Form
             Bounds = new Rectangle(22, 20, 448, 144),
             Text = $"SLT Downloader  {AppUpdate.Current}  ·  Windows x64\n" +
                 "Smells Like Tech  ·  GPL-3.0\n\n" +
-                "Downloads de vídeo e áudio com yt-dlp e FFmpeg.\n" +
-                "O yt-dlp é atualizado na abertura. O botão abaixo verifica a versão do aplicativo."
+                "Downloads de vídeo e áudio com yt-dlp, FFmpeg, Deno e plugins extratores.\n" +
+                "Todos os plugins são atualizados na abertura. O botão abaixo verifica a versão do app."
         };
         var result = new Label { Bounds = new Rectangle(22, 167, 448, 56), ForeColor = _audio.BackColor };
         var check = new Button { Bounds = new Rectangle(22, 225, 446, 42) };

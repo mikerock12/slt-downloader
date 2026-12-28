@@ -1,11 +1,16 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace SLTDownloader;
 
 internal sealed class DownloadEngine
 {
+    private static readonly Regex AudioCollectionPattern = new(
+        @"^https?://(?:open\.spotify\.com/(?:intl-[a-zA-Z-]+/)?(?:embed/)?(?:album|playlist)/[A-Za-z0-9]+|(?:www\.)?deezer\.com/(?:[a-zA-Z]{2}(?:-[a-zA-Z]{2})?/)?(?:album|playlist)/\d+|music\.apple\.com/[a-zA-Z]{2}/album/(?:[^/?#]+/)?\d+(?=[/?#]|$)(?!\?[^#]*\bi=\d+))",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly PluginManager _plugins;
 
     private readonly string _directory;
@@ -18,6 +23,80 @@ internal sealed class DownloadEngine
 
     public static string DefaultOutputDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "SLT Downloader");
+
+    public static bool IsAudioCollectionUrl(string url) =>
+        !string.IsNullOrWhiteSpace(url) && AudioCollectionPattern.IsMatch(url.Trim());
+
+    public async Task<IReadOnlyList<string>> ExpandCollectionAsync(string url, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var start = new ProcessStartInfo
+        {
+            FileName = _plugins.YtDlpPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        string[] args =
+        [
+            "--ignore-config",
+            "--flat-playlist",
+            "--encoding", "utf-8",
+            "--no-warnings",
+            "--no-colors",
+            "--plugin-dirs", _plugins.ExtractorPluginDirectory,
+            "--print", "%(url)s",
+            url
+        ];
+        foreach (var arg in args)
+            start.ArgumentList.Add(arg);
+
+        using var process = new Process { StartInfo = start };
+        var lines = new List<string>();
+        var stderr = new StringBuilder();
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (!string.IsNullOrWhiteSpace(e.Data))
+                lines.Add(e.Data.Trim());
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (!string.IsNullOrWhiteSpace(e.Data))
+                stderr.AppendLine(e.Data);
+        };
+
+        if (!process.Start())
+            throw new InvalidOperationException("Não foi possível iniciar o yt-dlp para ler a coleção.");
+
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        await using (cancellationToken.Register(() =>
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+        }))
+        {
+            await process.WaitForExitAsync().ConfigureAwait(false);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (process.ExitCode != 0 && lines.Count == 0)
+        {
+            var detail = stderr.ToString().Trim();
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(detail)
+                ? "Não foi possível ler as faixas desta coleção."
+                : ShortError(detail));
+        }
+
+        return lines
+            .Where(l => Uri.TryCreate(l, UriKind.Absolute, out var uri) &&
+                        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            .ToList();
+    }
 
     public async Task<string> DownloadAsync(
         string url,
@@ -32,7 +111,7 @@ internal sealed class DownloadEngine
         var dir = Directory.CreateDirectory(Path.Combine(_directory, ".slt-" + Guid.NewGuid().ToString("N")[..10]));
         try
         {
-            var args = YtDlpArgs.Build(mode, url, dir.FullName, PluginManager.PluginDirectory, settings);
+            var args = YtDlpArgs.Build(mode, url, dir.FullName, _plugins.RootDirectory, settings);
             await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
             var file = dir.GetFiles().SingleOrDefault(f => MediaFiles.IsMedia(f.Name))?.FullName
                 ?? throw new InvalidOperationException("O arquivo baixado não foi encontrado.");

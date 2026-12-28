@@ -21,6 +21,26 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
         YoutubeDL.getInstance().destroyProcessById(id)
     }
 
+    fun expandCollection(url: String): List<String> {
+        val request = YoutubeDLRequest(url)
+        val plugins = PluginInstaller.install(context).absolutePath
+        request.addCommands(
+            listOf(
+                "--flat-playlist",
+                "--no-warnings",
+                "--plugin-dirs", plugins,
+                "--print", "%(url)s"
+            )
+        )
+        check(!cancelled)
+        val response = YoutubeDL.getInstance().execute(request, id)
+        check(!cancelled)
+        return response.out.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            .toList()
+    }
+
     fun download(url: String, mode: DownloadMode, settings: DownloadSettings,
                  report: (Float, String) -> Unit): PublishedMedia {
         val dir = File(context.cacheDir, UUID.randomUUID().toString())
@@ -108,5 +128,12 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
     companion object {
         private val durationPattern = Regex("""Duration: (\d+):(\d+):([\d.]+)""")
         private val etaPattern = Regex("""ETA\s+([\d:]+)""")
+        private val audioCollectionPattern = Regex(
+            """^https?://(?:open\.spotify\.com/(?:intl-[a-zA-Z-]+/)?(?:embed/)?(?:album|playlist)/[A-Za-z0-9]+|(?:www\.)?deezer\.com/(?:[a-zA-Z]{2}(?:-[a-zA-Z]{2})?/)?(?:album|playlist)/\d+|music\.apple\.com/[a-zA-Z]{2}/album/(?:[^/?#]+/)?\d+(?=[/?#]|$)(?!\?[^#]*\bi=\d+))""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isAudioCollectionUrl(url: String): Boolean =
+            url.trim().isNotEmpty() && audioCollectionPattern.containsMatchIn(url.trim())
     }
 }
