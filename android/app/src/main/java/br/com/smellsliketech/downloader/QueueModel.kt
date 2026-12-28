@@ -42,18 +42,20 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
         started = true
         url = shared
         viewModelScope.launch {
+            var finalMessage = "yt-dlp e plugins atualizados."
             try {
                 withContext(Dispatchers.IO) {
                     YtDlpUpdater.update(app) { update ->
+                        if (update.done) finalMessage = update.message
                         viewModelScope.launch {
                             progress = update.percent / 100f
                             updateLine = formatUpdate(update)
                         }
                     }
                 }
-                updateLine = "✓ yt-dlp atualizado"
+                updateLine = "✓ $finalMessage"
             } catch (error: Exception) {
-                updateLine = "Usando a versão instalada do yt-dlp."
+                updateLine = "Usando a versão instalada dos plugins."
             }
             ready = true
             progress = 0f
@@ -103,17 +105,51 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
         busy = true
         downloaded = null
         rows.clear()
-        rows.addAll(queue.map { QueueRow("Aguardando · $it") })
         viewModelScope.launch {
+            var expandedQueue = queue
+            if (queue.any { DownloadEngine.isAudioCollectionUrl(it) }) {
+                status = "Lendo faixas do álbum/playlist…"
+                try {
+                    expandedQueue = withContext(Dispatchers.IO) {
+                        val out = mutableListOf<String>()
+                        for (link in queue) {
+                            ensureActive()
+                            if (worker.cancelled) break
+                            if (DownloadEngine.isAudioCollectionUrl(link)) {
+                                val tracks = worker.expandCollection(link)
+                                if (tracks.isNotEmpty()) out.addAll(tracks) else out.add(link)
+                            } else {
+                                out.add(link)
+                            }
+                        }
+                        out
+                    }
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    status = if (worker.cancelled) "Leitura da coleção cancelada." else friendlyError(error.message)
+                    engine = null
+                    active = -1
+                    busy = false
+                    return@launch
+                }
+            }
+            if (worker.cancelled) {
+                status = "Leitura da coleção cancelada."
+                engine = null
+                active = -1
+                busy = false
+                return@launch
+            }
+            rows.addAll(expandedQueue.map { QueueRow("Aguardando · $it") })
             var done = 0
             var failed = 0
             try {
-                for ((i, link) in queue.withIndex()) {
+                for ((i, link) in expandedQueue.withIndex()) {
                     ensureActive()
                     if (worker.cancelled) break
                     active = i
                     progress = 0f
-                    val prefix = "${i + 1}/${queue.size} · "
+                    val prefix = "${i + 1}/${expandedQueue.size} · "
                     status = prefix + "Preparando…"
                     rows[i] = QueueRow("Baixando · $link")
                     try {
@@ -139,7 +175,7 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (worker.cancelled) {
-                    for (i in (done + failed) until queue.size) rows[i] = QueueRow("Cancelado · ${queue[i]}")
+                    for (i in (done + failed) until expandedQueue.size) rows[i] = QueueRow("Cancelado · ${expandedQueue[i]}")
                 }
                 status = (if (worker.cancelled) "Fila cancelada" else "Fila finalizada") +
                     " · $done concluído(s) · $failed falha(s)"

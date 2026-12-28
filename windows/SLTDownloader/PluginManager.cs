@@ -1,31 +1,78 @@
+using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace SLTDownloader;
 
+internal sealed record ExtractorPluginSpec(string Id, string RelativePath, string SourceUrl);
+
 internal sealed class PluginManager
 {
+    public const string YtDlpLatestPageUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest";
+    public const string YtDlpApiLatestUrl = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
     public const string YtDlpUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
     public const string YtDlpSumsUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
+
+    public const string FfmpegVersionUrl = "https://www.gyan.dev/ffmpeg/builds/release-version";
     public const string FfmpegZipUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+    public const string FfmpegSha256Url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256";
+
+    public const string DenoLatestPageUrl = "https://github.com/denoland/deno/releases/latest";
+    public const string DenoApiLatestUrl = "https://api.github.com/repos/denoland/deno/releases/latest";
     public const string DenoZipUrl = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 
-    private readonly HttpClient _http;
+    public static readonly IReadOnlyList<ExtractorPluginSpec> ExtractorPlugins =
+    [
+        new(
+            "yt-dlp-threads",
+            Path.Combine("yt-dlp-threads", "yt_dlp_plugins", "extractor", "threads.py"),
+            "https://raw.githubusercontent.com/tribixbite/yt-dlp-threads/main/yt_dlp_plugins/extractor/threads.py"
+        ),
+        new(
+            "slt-kwai",
+            Path.Combine("slt-kwai", "yt_dlp_plugins", "extractor", "kwai.py"),
+            "https://raw.githubusercontent.com/mikerock12/slt-downloader/main/shared/yt-dlp-plugins/slt-kwai/yt_dlp_plugins/extractor/kwai.py"
+        ),
+        new(
+            "slt-audio-streaming",
+            Path.Combine("slt-audio-streaming", "yt_dlp_plugins", "extractor", "audio_streaming.py"),
+            "https://raw.githubusercontent.com/mikerock12/slt-downloader/main/shared/yt-dlp-plugins/slt-audio-streaming/yt_dlp_plugins/extractor/audio_streaming.py"
+        )
+    ];
 
-    public PluginManager(HttpClient? http = null)
+    private readonly HttpClient _http;
+    private readonly string _pluginDirectory;
+    private readonly string _bundledBaseDirectory;
+
+    public PluginManager(HttpClient? http = null, string? pluginDirectory = null, string? bundledBaseDirectory = null)
     {
         _http = http ?? CreateClient();
+        _pluginDirectory = pluginDirectory ?? DefaultPluginDirectory;
+        _bundledBaseDirectory = bundledBaseDirectory ?? AppContext.BaseDirectory;
     }
 
-    public static string PluginDirectory =>
+    public static string DefaultPluginDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SLTDownloader", "plugins");
 
-    public string YtDlpPath => Path.Combine(PluginDirectory, "yt-dlp.exe");
-    public string FfmpegPath => Path.Combine(PluginDirectory, "ffmpeg.exe");
-    public string FfprobePath => Path.Combine(PluginDirectory, "ffprobe.exe");
-    public string DenoPath => Path.Combine(PluginDirectory, "deno.exe");
+    public static string PluginDirectory => DefaultPluginDirectory;
+
+    public string RootDirectory => _pluginDirectory;
+    public string YtDlpPath => Path.Combine(_pluginDirectory, "yt-dlp.exe");
+    public string FfmpegPath => Path.Combine(_pluginDirectory, "ffmpeg.exe");
+    public string FfprobePath => Path.Combine(_pluginDirectory, "ffprobe.exe");
+    public string DenoPath => Path.Combine(_pluginDirectory, "deno.exe");
+    public string ExtractorPluginDirectory => Path.Combine(_pluginDirectory, "yt-dlp-plugins");
+
+    private string YtDlpVersionPath => Path.Combine(_pluginDirectory, "yt-dlp.version");
+    private string FfmpegVersionPath => Path.Combine(_pluginDirectory, "ffmpeg.version");
+    private string DenoVersionPath => Path.Combine(_pluginDirectory, "deno.version");
+    private string BundledVersionPath => Path.Combine(_pluginDirectory, "bundled.version");
+    private string ExtractorEtagsPath => Path.Combine(_pluginDirectory, "extractor-etags.json");
 
     public bool PluginsReady =>
         File.Exists(YtDlpPath) && File.Exists(FfmpegPath) && File.Exists(FfprobePath) && File.Exists(DenoPath);
@@ -38,88 +85,375 @@ internal sealed class PluginManager
 
     public async Task EnsureAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(PluginDirectory);
+        Directory.CreateDirectory(_pluginDirectory);
         CopySidecarIfPresent();
-        Report(progress, 4, null, "Preparando o app...");
+        Report(progress, 3, null, "Preparando o app...");
+
+        InstallBundledExtractorPlugins();
+
+        var hadOfflineFallback = false;
 
         if (!File.Exists(YtDlpPath))
         {
-            Report(progress, 8, null, "Baixando o yt-dlp...");
-            await DownloadYtDlpAsync(progress, cancellationToken).ConfigureAwait(false);
+            Report(progress, 6, null, "Baixando o yt-dlp...");
+            await DownloadYtDlpAsync(progress, 6, 44, null, cancellationToken).ConfigureAwait(false);
         }
-        else
+        else if (!await UpdateYtDlpIfNeededAsync(progress, cancellationToken).ConfigureAwait(false))
         {
-            await UpdateYtDlpIfNeededAsync(progress, cancellationToken).ConfigureAwait(false);
+            hadOfflineFallback = true;
         }
 
         if (!File.Exists(FfmpegPath) || !File.Exists(FfprobePath))
         {
-            Report(progress, 72, null, "Baixando o FFmpeg...");
-            await DownloadFfmpegAsync(cancellationToken).ConfigureAwait(false);
+            Report(progress, 46, null, "Baixando o FFmpeg...");
+            var latestFfmpeg = await TryGetLatestFfmpegVersionAsync(cancellationToken).ConfigureAwait(false);
+            await DownloadFfmpegAsync(progress, 46, 68, latestFfmpeg, cancellationToken).ConfigureAwait(false);
+        }
+        else if (!await UpdateFfmpegIfNeededAsync(progress, cancellationToken).ConfigureAwait(false))
+        {
+            hadOfflineFallback = true;
         }
 
         if (!File.Exists(DenoPath))
         {
-            Report(progress, 86, null, "Baixando o Deno para a qualidade máxima do YouTube...");
-            await DownloadDenoAsync(cancellationToken).ConfigureAwait(false);
+            Report(progress, 70, null, "Baixando o Deno para a qualidade máxima do YouTube...");
+            var latestDeno = await TryGetLatestDenoTagAsync(cancellationToken).ConfigureAwait(false);
+            await DownloadDenoAsync(progress, 70, 86, latestDeno, cancellationToken).ConfigureAwait(false);
+        }
+        else if (!await UpdateDenoIfNeededAsync(progress, cancellationToken).ConfigureAwait(false))
+        {
+            hadOfflineFallback = true;
         }
 
-        InstallExtractorPlugins();
+        if (!await UpdateExtractorPluginsAsync(progress, cancellationToken).ConfigureAwait(false))
+        {
+            hadOfflineFallback = true;
+        }
 
         if (!PluginsReady)
             throw new InvalidOperationException("Não foi possível preparar o yt-dlp, o FFmpeg e o Deno.");
 
-        Report(progress, 100, TimeSpan.Zero, "Atualizado com sucesso. O app pode ser usado.", done: true, ok: true);
+        var doneMessage = hadOfflineFallback
+            ? "Plugins prontos (sem rede para verificar todas as atualizações)."
+            : "Todos os plugins atualizados. O app pode ser usado.";
+        Report(progress, 100, TimeSpan.Zero, doneMessage, done: true, ok: true);
     }
 
-    private async Task UpdateYtDlpIfNeededAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    private async Task<bool> UpdateYtDlpIfNeededAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
     {
-        Report(progress, 10, null, "Verificando atualização do yt-dlp...");
-        string? latest = null;
+        Report(progress, 8, null, "Verificando atualização do yt-dlp...");
+        var latest = await TryGetLatestYtDlpTagAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(latest))
+        {
+            Report(progress, 44, null, "Sem rede para atualizar o yt-dlp agora. Mantendo versão instalada.");
+            return false;
+        }
+
+        var current = ReadInstalledYtDlpVersion();
+        if (string.Equals(current, latest, StringComparison.OrdinalIgnoreCase))
+        {
+            WriteTrimmedText(YtDlpVersionPath, latest);
+            Report(progress, 44, null, $"yt-dlp atualizado ({latest}).");
+            return true;
+        }
+
+        Report(progress, 12, null, $"Atualizando o yt-dlp para {latest}...");
         try
         {
-            var json = await _http.GetStringAsync("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", cancellationToken)
-                .ConfigureAwait(false);
-            var match = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
-            if (match.Success)
-                latest = match.Groups[1].Value;
+            await DownloadYtDlpAsync(progress, 12, 44, latest, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch when (File.Exists(YtDlpPath))
+        {
+            Report(progress, 44, null, "Não foi possível atualizar o yt-dlp agora. Mantendo versão instalada.");
+            return false;
+        }
+    }
+
+    private async Task<bool> UpdateFfmpegIfNeededAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    {
+        Report(progress, 46, null, "Verificando atualização do FFmpeg...");
+        var latest = await TryGetLatestFfmpegVersionAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(latest))
+        {
+            Report(progress, 68, null, "Sem rede para atualizar o FFmpeg agora. Mantendo versão instalada.");
+            return false;
+        }
+
+        var current = ReadInstalledFfmpegVersion();
+        if (string.Equals(current, latest, StringComparison.OrdinalIgnoreCase))
+        {
+            WriteTrimmedText(FfmpegVersionPath, latest);
+            Report(progress, 68, null, $"FFmpeg atualizado ({latest}).");
+            return true;
+        }
+
+        Report(progress, 48, null, $"Atualizando o FFmpeg para {latest}...");
+        try
+        {
+            await DownloadFfmpegAsync(progress, 48, 68, latest, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch when (File.Exists(FfmpegPath) && File.Exists(FfprobePath))
+        {
+            Report(progress, 68, null, "Não foi possível atualizar o FFmpeg agora. Mantendo versão instalada.");
+            return false;
+        }
+    }
+
+    private async Task<bool> UpdateDenoIfNeededAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    {
+        Report(progress, 70, null, "Verificando atualização do Deno...");
+        var latest = await TryGetLatestDenoTagAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(latest))
+        {
+            Report(progress, 86, null, "Sem rede para atualizar o Deno agora. Mantendo versão instalada.");
+            return false;
+        }
+
+        var current = ReadInstalledDenoVersion();
+        if (NormalizeVersionTag(current).Equals(NormalizeVersionTag(latest), StringComparison.OrdinalIgnoreCase))
+        {
+            WriteTrimmedText(DenoVersionPath, latest);
+            Report(progress, 86, null, $"Deno atualizado ({latest}).");
+            return true;
+        }
+
+        Report(progress, 72, null, $"Atualizando o Deno para {latest}...");
+        try
+        {
+            await DownloadDenoAsync(progress, 72, 86, latest, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch when (File.Exists(DenoPath))
+        {
+            Report(progress, 86, null, "Não foi possível atualizar o Deno agora. Mantendo versão instalada.");
+            return false;
+        }
+    }
+
+    private async Task<bool> UpdateExtractorPluginsAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    {
+        Report(progress, 88, null, "Verificando atualização dos plugins extratores...");
+        var etags = LoadEtags();
+        var allChecked = true;
+        var total = ExtractorPlugins.Count;
+
+        for (var i = 0; i < total; i++)
+        {
+            var spec = ExtractorPlugins[i];
+            var pct = 88 + (i + 1) * (10.0 / Math.Max(1, total));
+            var targetPath = Path.Combine(ExtractorPluginDirectory, spec.RelativePath);
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, spec.SourceUrl);
+                if (File.Exists(targetPath) && etags.TryGetValue(spec.Id, out var savedEtag) && !string.IsNullOrWhiteSpace(savedEtag))
+                    request.Headers.TryAddWithoutValidation("If-None-Match", savedEtag);
+
+                using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.NotModified)
+                {
+                    Report(progress, pct, null, $"Plugin {spec.Id} já está atualizado.");
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    allChecked = false;
+                    continue;
+                }
+
+                var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                if (!IsValidExtractorScript(content))
+                {
+                    allChecked = false;
+                    continue;
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+                var temp = targetPath + ".download";
+                await File.WriteAllTextAsync(temp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken)
+                    .ConfigureAwait(false);
+                File.Move(temp, targetPath, overwrite: true);
+
+                var newEtag = response.Headers.ETag?.ToString();
+                if (!string.IsNullOrWhiteSpace(newEtag))
+                    etags[spec.Id] = newEtag;
+
+                Report(progress, pct, null, $"Plugin {spec.Id} atualizado.");
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                allChecked = false;
+            }
+        }
+
+        SaveEtags(etags);
+        return allChecked;
+    }
+
+    private async Task<string?> TryGetLatestYtDlpTagAsync(CancellationToken cancellationToken)
+    {
+        var redirected = await TryGetLatestReleaseTagViaRedirectAsync(YtDlpLatestPageUrl, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(redirected))
+            return redirected;
+
+        return await TryGetLatestReleaseTagViaApiAsync(YtDlpApiLatestUrl, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> TryGetLatestDenoTagAsync(CancellationToken cancellationToken)
+    {
+        var redirected = await TryGetLatestReleaseTagViaRedirectAsync(DenoLatestPageUrl, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(redirected))
+            return redirected;
+
+        return await TryGetLatestReleaseTagViaApiAsync(DenoApiLatestUrl, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> TryGetLatestFfmpegVersionAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var text = (await _http.GetStringAsync(FfmpegVersionUrl, cancellationToken).ConfigureAwait(false)).Trim();
+            return Regex.IsMatch(text, @"^\d+(?:\.\d+)+$") ? text : null;
         }
         catch
         {
-            Report(progress, 60, null, "Sem rede para atualizar agora. O app segue com a versão já instalada.");
-            return;
+            return null;
         }
-
-        var current = ReadInstalledVersion();
-        if (!string.IsNullOrEmpty(latest) && string.Equals(current, latest, StringComparison.OrdinalIgnoreCase))
-        {
-            Report(progress, 65, null, "yt-dlp já está atualizado.");
-            return;
-        }
-
-        Report(progress, 18, null, "Atualizando o yt-dlp...");
-        await DownloadYtDlpAsync(progress, cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrEmpty(latest))
-            File.WriteAllText(VersionPath, latest);
     }
 
-    private string VersionPath => Path.Combine(PluginDirectory, "yt-dlp.version");
-
-    private string? ReadInstalledVersion()
+    private async Task<string?> TryGetLatestReleaseTagViaRedirectAsync(string latestUrl, CancellationToken cancellationToken)
     {
-        if (File.Exists(VersionPath))
-            return File.ReadAllText(VersionPath).Trim();
         try
         {
-            var start = new System.Diagnostics.ProcessStartInfo
+            using var request = new HttpRequestMessage(HttpMethod.Head, latestUrl);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+            var finalUri = response.RequestMessage?.RequestUri?.ToString();
+            var fromFinal = ParseTagFromReleaseUrl(finalUri);
+            if (!string.IsNullOrWhiteSpace(fromFinal))
+                return fromFinal;
+
+            var location = response.Headers.Location?.ToString();
+            return ParseTagFromReleaseUrl(location);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<string?> TryGetLatestReleaseTagViaApiAsync(string apiUrl, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var json = await _http.GetStringAsync(apiUrl, cancellationToken).ConfigureAwait(false);
+            var match = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+            return match.Success ? match.Groups[1].Value.Trim() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static string? ParseTagFromReleaseUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return null;
+        var match = Regex.Match(url, @"/releases/tag/([^/?#]+)", RegexOptions.IgnoreCase);
+        return match.Success ? Uri.UnescapeDataString(match.Groups[1].Value.Trim()) : null;
+    }
+
+    internal static string? ParseFfmpegVersion(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+            return null;
+        var match = Regex.Match(output, @"ffmpeg\s+version\s+n?(\d+(?:\.\d+)+)", RegexOptions.IgnoreCase);
+        return match.Success ? match.Groups[1].Value.Trim() : null;
+    }
+
+    internal static string? ParseDenoVersion(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+            return null;
+        var match = Regex.Match(output, @"\bdeno\s+v?(\d+\.\d+\.\d+)", RegexOptions.IgnoreCase);
+        return match.Success ? "v" + match.Groups[1].Value.Trim() : null;
+    }
+
+    internal static bool IsValidExtractorScript(string? content)
+    {
+        if (string.IsNullOrWhiteSpace(content) || content.Length < 100)
+            return false;
+        if (content.TrimStart().StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
+            content.TrimStart().StartsWith("<html", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return content.Contains("InfoExtractor", StringComparison.Ordinal);
+    }
+
+    private static string NormalizeVersionTag(string? tag) =>
+        (tag ?? "").Trim().TrimStart('v', 'V');
+
+    private string? ReadInstalledYtDlpVersion()
+    {
+        if (File.Exists(YtDlpVersionPath))
+        {
+            var stored = File.ReadAllText(YtDlpVersionPath).Trim();
+            if (!string.IsNullOrWhiteSpace(stored))
+                return stored;
+        }
+        return RunVersionCommand(YtDlpPath, "--version");
+    }
+
+    private string? ReadInstalledFfmpegVersion()
+    {
+        if (File.Exists(FfmpegVersionPath))
+        {
+            var stored = File.ReadAllText(FfmpegVersionPath).Trim();
+            if (!string.IsNullOrWhiteSpace(stored))
+                return stored;
+        }
+        var parsed = ParseFfmpegVersion(RunVersionCommand(FfmpegPath, "-version"));
+        if (!string.IsNullOrWhiteSpace(parsed))
+            WriteTrimmedText(FfmpegVersionPath, parsed);
+        return parsed;
+    }
+
+    private string? ReadInstalledDenoVersion()
+    {
+        if (File.Exists(DenoVersionPath))
+        {
+            var stored = File.ReadAllText(DenoVersionPath).Trim();
+            if (!string.IsNullOrWhiteSpace(stored))
+                return stored;
+        }
+        var parsed = ParseDenoVersion(RunVersionCommand(DenoPath, "--version"));
+        if (!string.IsNullOrWhiteSpace(parsed))
+            WriteTrimmedText(DenoVersionPath, parsed);
+        return parsed;
+    }
+
+    private static string? RunVersionCommand(string fileName, string arguments)
+    {
+        if (!File.Exists(fileName))
+            return null;
+        try
+        {
+            var start = new ProcessStartInfo
             {
-                FileName = YtDlpPath,
-                Arguments = "--version",
+                FileName = fileName,
+                Arguments = arguments,
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            using var process = System.Diagnostics.Process.Start(start);
+            using var process = Process.Start(start);
             var text = process?.StandardOutput.ReadToEnd().Trim();
             process?.WaitForExit(8000);
             return string.IsNullOrWhiteSpace(text) ? null : text;
@@ -128,6 +462,12 @@ internal sealed class PluginManager
         {
             return null;
         }
+    }
+
+    private static void WriteTrimmedText(string path, string value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, value.Trim());
     }
 
     private static void Report(
@@ -139,38 +479,56 @@ internal sealed class PluginManager
         bool ok = false) =>
         progress?.Report(new UpdateProgress(percent, eta, message, done, ok));
 
-    public string ExtractorPluginDirectory => Path.Combine(PluginDirectory, "yt-dlp-plugins");
-
-    private void InstallExtractorPlugins()
+    private void InstallBundledExtractorPlugins()
     {
         var destinationRoot = ExtractorPluginDirectory;
         Directory.CreateDirectory(destinationRoot);
+        var currentAppVersion = AppUpdate.Current.ToString(3);
+        var previousAppVersion = File.Exists(BundledVersionPath) ? File.ReadAllText(BundledVersionPath).Trim() : null;
+        var appUpgraded = !string.Equals(previousAppVersion, currentAppVersion, StringComparison.OrdinalIgnoreCase);
+
         var sources = new[]
         {
-            Path.Combine(AppContext.BaseDirectory, "yt-dlp-plugins"),
-            Path.Combine(AppContext.BaseDirectory, "plugins", "yt-dlp-plugins")
+            Path.Combine(_bundledBaseDirectory, "yt-dlp-plugins"),
+            Path.Combine(_bundledBaseDirectory, "plugins", "yt-dlp-plugins")
         };
 
+        var copiedAnySource = false;
         foreach (var source in sources)
         {
             if (!Directory.Exists(source))
                 continue;
-            CopyDirectory(source, destinationRoot);
+            copiedAnySource = true;
+            CopyDirectory(source, destinationRoot, overwriteExisting: appUpgraded);
+        }
+
+        if (copiedAnySource && appUpgraded)
+        {
+            WriteTrimmedText(BundledVersionPath, currentAppVersion);
+            if (File.Exists(ExtractorEtagsPath))
+                File.Delete(ExtractorEtagsPath);
         }
     }
 
-    private static void CopyDirectory(string source, string destination)
+    private static void CopyDirectory(string source, string destination, bool overwriteExisting)
     {
         foreach (var directory in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
         {
+            if (directory.Contains("__pycache__", StringComparison.OrdinalIgnoreCase))
+                continue;
             var relative = Path.GetRelativePath(source, directory);
             Directory.CreateDirectory(Path.Combine(destination, relative));
         }
 
         foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
         {
+            if (file.EndsWith(".pyc", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains("__pycache__", StringComparison.OrdinalIgnoreCase))
+                continue;
             var relative = Path.GetRelativePath(source, file);
             var target = Path.Combine(destination, relative);
+            if (!overwriteExisting && File.Exists(target))
+                continue;
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, overwrite: true);
         }
@@ -178,15 +536,14 @@ internal sealed class PluginManager
 
     private void CopySidecarIfPresent()
     {
-        var baseDir = AppContext.BaseDirectory;
-        TryCopy(Path.Combine(baseDir, "plugins", "yt-dlp.exe"), YtDlpPath);
-        TryCopy(Path.Combine(baseDir, "plugins", "ffmpeg.exe"), FfmpegPath);
-        TryCopy(Path.Combine(baseDir, "plugins", "ffprobe.exe"), FfprobePath);
-        TryCopy(Path.Combine(baseDir, "yt-dlp.exe"), YtDlpPath);
-        TryCopy(Path.Combine(baseDir, "ffmpeg.exe"), FfmpegPath);
-        TryCopy(Path.Combine(baseDir, "ffprobe.exe"), FfprobePath);
-        TryCopy(Path.Combine(baseDir, "deno.exe"), DenoPath);
-        TryCopy(Path.Combine(baseDir, "plugins", "deno.exe"), DenoPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "plugins", "yt-dlp.exe"), YtDlpPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "plugins", "ffmpeg.exe"), FfmpegPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "plugins", "ffprobe.exe"), FfprobePath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "yt-dlp.exe"), YtDlpPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "ffmpeg.exe"), FfmpegPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "ffprobe.exe"), FfprobePath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "deno.exe"), DenoPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "plugins", "deno.exe"), DenoPath);
     }
 
     private static void TryCopy(string source, string destination)
@@ -197,10 +554,16 @@ internal sealed class PluginManager
         File.Copy(source, destination, overwrite: false);
     }
 
-    private async Task DownloadYtDlpAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    private async Task DownloadYtDlpAsync(
+        IProgress<UpdateProgress>? progress,
+        double fromPercent,
+        double toPercent,
+        string? expectedTag,
+        CancellationToken cancellationToken)
     {
         var temp = YtDlpPath + ".download";
-        await DownloadFileAsync(YtDlpUrl, temp, cancellationToken, progress, 18, 62).ConfigureAwait(false);
+        await DownloadFileAsync(YtDlpUrl, temp, "Baixando yt-dlp...", cancellationToken, progress, fromPercent, toPercent)
+            .ConfigureAwait(false);
         var expected = await TryReadYtDlpHashAsync(cancellationToken).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(expected))
         {
@@ -213,11 +576,11 @@ internal sealed class PluginManager
         }
 
         File.Move(temp, YtDlpPath, overwrite: true);
-        if (File.Exists(VersionPath))
-            File.Delete(VersionPath);
-        var version = ReadInstalledVersion();
+        if (File.Exists(YtDlpVersionPath))
+            File.Delete(YtDlpVersionPath);
+        var version = !string.IsNullOrWhiteSpace(expectedTag) ? expectedTag : ReadInstalledYtDlpVersion();
         if (!string.IsNullOrWhiteSpace(version))
-            File.WriteAllText(VersionPath, version);
+            WriteTrimmedText(YtDlpVersionPath, version);
     }
 
     private async Task<string?> TryReadYtDlpHashAsync(CancellationToken cancellationToken)
@@ -234,39 +597,152 @@ internal sealed class PluginManager
         }
         catch
         {
-            // Sem o arquivo de hashes, o plugin ainda pode ser usado; a origem continua sendo o GitHub oficial.
+            // Sem o arquivo de hashes, a origem continua sendo o GitHub oficial.
         }
 
         return null;
     }
 
-    private async Task DownloadFfmpegAsync(CancellationToken cancellationToken)
+    private async Task DownloadFfmpegAsync(
+        IProgress<UpdateProgress>? progress,
+        double fromPercent,
+        double toPercent,
+        string? expectedVersion,
+        CancellationToken cancellationToken)
     {
-        var zipPath = Path.Combine(PluginDirectory, "ffmpeg-essentials.zip");
-        await DownloadFileAsync(FfmpegZipUrl, zipPath, cancellationToken).ConfigureAwait(false);
-        using (var zip = ZipFile.OpenRead(zipPath))
+        var zipPath = Path.Combine(_pluginDirectory, "ffmpeg-essentials.zip.download");
+        try
         {
-            ExtractNamed(zip, "ffmpeg.exe", FfmpegPath);
-            ExtractNamed(zip, "ffprobe.exe", FfprobePath);
-        }
+            await DownloadFileAsync(FfmpegZipUrl, zipPath, "Baixando FFmpeg...", cancellationToken, progress, fromPercent, toPercent)
+                .ConfigureAwait(false);
+            var expectedHash = await TryReadSingleHashAsync(FfmpegSha256Url, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(expectedHash))
+            {
+                var actual = Sha256File(zipPath);
+                if (!actual.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("O FFmpeg baixado não confere com o SHA-256 oficial.");
+            }
 
-        File.Delete(zipPath);
-        if (!File.Exists(FfmpegPath) || !File.Exists(FfprobePath))
-            throw new InvalidOperationException("O pacote do FFmpeg não contém ffmpeg.exe e ffprobe.exe.");
+            var ffmpegTmp = FfmpegPath + ".download";
+            var ffprobeTmp = FfprobePath + ".download";
+            using (var zip = ZipFile.OpenRead(zipPath))
+            {
+                ExtractNamed(zip, "ffmpeg.exe", ffmpegTmp);
+                ExtractNamed(zip, "ffprobe.exe", ffprobeTmp);
+            }
+
+            if (!File.Exists(ffmpegTmp) || !File.Exists(ffprobeTmp))
+                throw new InvalidOperationException("O pacote do FFmpeg não contém ffmpeg.exe e ffprobe.exe.");
+
+            File.Move(ffmpegTmp, FfmpegPath, overwrite: true);
+            File.Move(ffprobeTmp, FfprobePath, overwrite: true);
+
+            var version = !string.IsNullOrWhiteSpace(expectedVersion)
+                ? expectedVersion
+                : ParseFfmpegVersion(RunVersionCommand(FfmpegPath, "-version"));
+            if (!string.IsNullOrWhiteSpace(version))
+                WriteTrimmedText(FfmpegVersionPath, version);
+        }
+        finally
+        {
+            TryDeleteFile(zipPath);
+            TryDeleteFile(FfmpegPath + ".download");
+            TryDeleteFile(FfprobePath + ".download");
+        }
     }
 
-    private async Task DownloadDenoAsync(CancellationToken cancellationToken)
+    private async Task DownloadDenoAsync(
+        IProgress<UpdateProgress>? progress,
+        double fromPercent,
+        double toPercent,
+        string? expectedTag,
+        CancellationToken cancellationToken)
     {
-        var zipPath = Path.Combine(PluginDirectory, "deno.zip");
-        await DownloadFileAsync(DenoZipUrl, zipPath, cancellationToken).ConfigureAwait(false);
-        using (var zip = ZipFile.OpenRead(zipPath))
+        var zipPath = Path.Combine(_pluginDirectory, "deno.zip.download");
+        try
         {
-            ExtractNamed(zip, "deno.exe", DenoPath);
-        }
+            await DownloadFileAsync(DenoZipUrl, zipPath, "Baixando Deno...", cancellationToken, progress, fromPercent, toPercent)
+                .ConfigureAwait(false);
+            var denoTmp = DenoPath + ".download";
+            using (var zip = ZipFile.OpenRead(zipPath))
+            {
+                ExtractNamed(zip, "deno.exe", denoTmp);
+            }
 
-        File.Delete(zipPath);
-        if (!File.Exists(DenoPath))
-            throw new InvalidOperationException("O pacote do Deno não contém deno.exe.");
+            if (!File.Exists(denoTmp))
+                throw new InvalidOperationException("O pacote do Deno não contém deno.exe.");
+
+            File.Move(denoTmp, DenoPath, overwrite: true);
+
+            var version = !string.IsNullOrWhiteSpace(expectedTag)
+                ? expectedTag
+                : ParseDenoVersion(RunVersionCommand(DenoPath, "--version"));
+            if (!string.IsNullOrWhiteSpace(version))
+                WriteTrimmedText(DenoVersionPath, version);
+        }
+        finally
+        {
+            TryDeleteFile(zipPath);
+            TryDeleteFile(DenoPath + ".download");
+        }
+    }
+
+    private async Task<string?> TryReadSingleHashAsync(string url, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var text = (await _http.GetStringAsync(url, cancellationToken).ConfigureAwait(false)).Trim();
+            var match = Regex.Match(text, @"^([A-Fa-f0-9]{64})\b");
+            return match.Success ? match.Groups[1].Value : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private Dictionary<string, string> LoadEtags()
+    {
+        if (!File.Exists(ExtractorEtagsPath))
+            return new(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var json = File.ReadAllText(ExtractorEtagsPath);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+            return parsed is null
+                ? new(StringComparer.OrdinalIgnoreCase)
+                : new(parsed, StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return new(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void SaveEtags(Dictionary<string, string> etags)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(etags);
+            File.WriteAllText(ExtractorEtagsPath, json);
+        }
+        catch
+        {
+            // Persistência de ETag é otimização; falhas não impedem o uso.
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch
+        {
+            // Ignora falha na limpeza de temporários.
+        }
     }
 
     private static void ExtractNamed(ZipArchive zip, string fileName, string destination)
@@ -283,6 +759,7 @@ internal sealed class PluginManager
     private async Task DownloadFileAsync(
         string url,
         string destination,
+        string label,
         CancellationToken cancellationToken,
         IProgress<UpdateProgress>? progress = null,
         double fromPercent = 0,
@@ -312,7 +789,7 @@ internal sealed class PluginManager
                 var speed = readTotal / elapsed;
                 eta = TimeSpan.FromSeconds(Math.Max(0, (total - readTotal) / speed));
             }
-            Report(progress, percent, eta, "Baixando atualização...");
+            Report(progress, percent, eta, label);
         }
     }
 
@@ -325,7 +802,7 @@ internal sealed class PluginManager
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("SLTDownloader", "1.0"));
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("SLTDownloader", AppUpdate.Current.ToString(3)));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
         return client;
     }

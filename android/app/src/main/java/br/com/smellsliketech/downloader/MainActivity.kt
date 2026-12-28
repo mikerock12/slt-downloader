@@ -228,7 +228,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Spacer(Modifier.height(18.dp))
                     Text(
-                        "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai e outros sites suportados pelo yt-dlp. Use só com conteúdo que você tem direito de baixar.",
+                        "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai, Spotify, Deezer, Apple Music, TIDAL, SoundCloud e outros streamings. Use só com conteúdo que você tem direito de baixar para backups pessoais.",
                         color = Color(0xFFA0A0A0),
                         fontSize = 13.sp
                     )
