@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 
 namespace SLTDownloader;
 
@@ -35,7 +36,10 @@ internal sealed class DownloadEngine
             await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
             var file = dir.GetFiles().SingleOrDefault(f => MediaFiles.IsMedia(f.Name))?.FullName
                 ?? throw new InvalidOperationException("O arquivo baixado não foi encontrado.");
-            var name = Path.GetFileNameWithoutExtension(file);
+            var metadata = await File.ReadAllTextAsync(Path.Combine(dir.FullName, "title.json"), cancellationToken);
+            var fields = JsonSerializer.Deserialize<string[]>(metadata);
+            var title = fields is [var text, var extractor, var id]
+                ? SiteTitle.Original(text, extractor, id) : throw new InvalidDataException("Título indisponível.");
             var format = mode == DownloadMode.Audio ? settings.AudioFormat : settings.VideoFormat;
             if (mode == DownloadMode.Audio || settings.Resolution > 0)
             {
@@ -47,11 +51,7 @@ internal sealed class DownloadEngine
                 file = output;
             }
             cancellationToken.ThrowIfCancellationRequested();
-            var dest = Path.Combine(_directory, $"{name}.{format}");
-            for (int n = 2; File.Exists(dest); n++)
-                dest = Path.Combine(_directory, $"{name} ({n}).{format}");
-            File.Move(file, dest);
-            return dest;
+            return SiteTitle.Save(file, _directory, title, format);
         }
         finally
         {

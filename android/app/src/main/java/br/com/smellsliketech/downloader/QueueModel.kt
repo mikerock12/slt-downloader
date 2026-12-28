@@ -10,6 +10,19 @@ import kotlinx.coroutines.*
 data class QueueRow(val label: String, val media: PublishedMedia? = null)
 
 class QueueModel(private val app: Application) : AndroidViewModel(app) {
+    var folder by mutableStateOf(DownloadFolder.load(app))
+        private set
+
+    fun selectFolder(uri: Uri?) {
+        if (busy) return
+        try {
+            folder = DownloadFolder.select(app, uri)
+            status = if (folder == null) "Pastas padrão restauradas." else "Pasta de download atualizada."
+        } catch (_: Exception) {
+            status = "Não foi possível manter o acesso. Escolha outra pasta."
+        }
+    }
+
     var url by mutableStateOf("")
     var settings by mutableStateOf(DownloadSettings())
     var links by mutableStateOf(emptyList<String>())
@@ -85,7 +98,7 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
             listOf(check.url)
         }
         val options = settings
-        val worker = DownloadEngine(app)
+        val worker = DownloadEngine(app, folder)
         engine = worker
         busy = true
         downloaded = null
