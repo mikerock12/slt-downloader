@@ -104,7 +104,7 @@ object YtDlpUpdater {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 15000
             connection.readTimeout = 30000
-            connection.setRequestProperty("User-Agent", "SLTDownloader/1.0.2")
+            connection.setRequestProperty("User-Agent", "SLTDownloader/${BuildConfig.VERSION_NAME}")
             connection.setRequestProperty("Accept", "application/vnd.github+json")
             connection.connect()
             val code = connection.responseCode

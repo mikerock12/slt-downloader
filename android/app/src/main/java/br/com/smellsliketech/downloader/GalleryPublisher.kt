@@ -17,8 +17,9 @@ data class PublishedMedia(
 )
 
 object GalleryPublisher {
-    fun publish(context: Context, file: File, video: Boolean): PublishedMedia {
+    fun publish(context: Context, file: File, video: Boolean, folder: DownloadFolder? = null): PublishedMedia {
         val mime = MediaFiles.concreteMime(file)
+        if (folder != null) return folder.publish(context, file, mime)
         return if (Build.VERSION.SDK_INT >= 29) {
             publishWithMediaStore(context, file, video, mime)
         } else {
@@ -67,7 +68,7 @@ object GalleryPublisher {
         if (!dir.exists()) dir.mkdirs()
         var dest = File(dir, file.name)
         var n = 2
-        while (dest.exists()) dest = File(dir, "${file.nameWithoutExtension} (${n++}).${file.extension}")
+        while (dest.exists()) dest = File(dir, SiteTitle.fileName(file.nameWithoutExtension, file.extension, n++))
         file.copyTo(dest)
         file.delete()
         MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)

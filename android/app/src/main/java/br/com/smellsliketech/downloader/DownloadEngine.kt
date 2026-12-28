@@ -5,10 +5,11 @@ import android.os.SystemClock
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
+import org.json.JSONArray
 import java.util.UUID
 import kotlin.math.ceil
 
-class DownloadEngine(private val context: Context) {
+class DownloadEngine(private val context: Context, private val folder: DownloadFolder? = null) {
     private val id = UUID.randomUUID().toString()
     @Volatile private var converter: Process? = null
     @Volatile var cancelled = false
@@ -26,7 +27,10 @@ class DownloadEngine(private val context: Context) {
         check(dir.mkdir())
         try {
             val request = YoutubeDLRequest(url)
-            val template = File(dir, "%(title).150B [%(id)s].%(ext)s").absolutePath
+            val template = File(dir, "source.%(ext)s").absolutePath
+            val metadata = File(dir, "title.json")
+            request.addCommands(listOf("--print-to-file", "before_dl:[%(title)j,%(extractor)j,%(id)j]", metadata.path,
+                "--no-simulate", "--progress"))
             val plugins = PluginInstaller.install(context).absolutePath
             for ((option, value) in YtDlpOptions.apply(mode, template, plugins, settings)) {
                 if (value == null) request.addOption(option) else request.addOption(option, value)
@@ -51,8 +55,13 @@ class DownloadEngine(private val context: Context) {
                 output
             }
             check(!cancelled)
-            report(100f, "Publicando na galeria…")
-            return GalleryPublisher.publish(context, file, video)
+            val fields = JSONArray(metadata.readText())
+            val title = SiteTitle.original(fields.getString(0), fields.getString(1), fields.getString(2))
+            val destination = File(dir, "publish").also { check(it.mkdir()) }
+            val named = File(destination, SiteTitle.fileName(title, file.extension))
+            check(file.renameTo(named)) { "Não foi possível preparar o arquivo." }
+            report(100f, "Salvando arquivo…")
+            return GalleryPublisher.publish(context, named, video, folder)
         } finally {
             dir.deleteRecursively()
         }

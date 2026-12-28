@@ -1,6 +1,14 @@
 # SLT Downloader
 
-Versão 1.1.1 · Windows e Android · Smells Like Tech
+Versão 1.2.0 · Windows e Android · Smells Like Tech
+
+## Títulos, pastas e atualização
+
+O nome do arquivo vem do título fornecido pelo site ao yt-dlp. O app mantém espaços, acentos, emojis e pontuação compatível. Caracteres proibidos pelo sistema recebem equivalentes visuais. Títulos muito longos são encurtados no limite do armazenamento. Arquivos repetidos ganham um número para proteger a cópia anterior. Um site pode fornecer metadados diferentes do texto da página.
+
+Use **Escolher pasta** para definir o destino dos próximos vídeos e áudios, inclusive os da fila. A escolha é salva no dispositivo. Para restaurar o destino original, use **Padrão** no Windows ou **Usar padrão** no Android. No Android, o provedor da pasta pode ajustar nomes e a indexação na galeria depende da pasta. Se perder acesso, selecione novamente a pasta.
+
+Em **Sobre**, toque em **Verificar atualizações** para consultar a última versão estável do aplicativo no portal. A instalação é manual. O yt-dlp continua com atualização independente ao abrir o app.
 
 ## Baixar um arquivo ou uma lista
 
@@ -17,8 +25,8 @@ Versão 1.1.1 · Windows e Android · Smells Like Tech
 
 Em **•••**, também há MKV, limites de 480p a 2160p, áudio M4A (AAC), outras taxas de bits, 44,1 ou 48 kHz e mono ou estéreo. O limite de vídeo considera o lado menor da imagem. A conversão não recupera detalhes ausentes na fonte. A normalização opcional usa o filtro loudnorm do FFmpeg com alvo de −16 LUFS por faixa e pico verdadeiro de −1,5 dBTP. O resultado pode variar com o material.
 
-- Destino no Windows: `Downloads\SLT Downloader`
-- No Android, o vídeo entra em `Movies/SLT Downloader` e o áudio em `Music/SLT Downloader`, para aparecer na galeria
+- Destino padrão no Windows: `Downloads\SLT Downloader`
+- Por padrão no Android, o vídeo entra em `Movies/SLT Downloader` e o áudio em `Music/SLT Downloader`, para aparecer na galeria
 - Depois do download, botões para abrir ou compartilhar o vídeo ou o áudio
 
 ## Redes
@@ -40,10 +48,10 @@ Use somente com conteúdo que você tem direito de baixar. Posts privados, lives
 
 Ao abrir, o app atualiza o yt-dlp em segundo plano, mostra a porcentagem e o tempo estimado, e libera o uso com um ✓ quando a atualização termina.
 
-Os arquivos oficiais ficam na [release v1.1.1](https://github.com/mikerock12/slt-downloader/releases/tag/v1.1.1):
+Os arquivos oficiais ficam na [release v1.2.0](https://github.com/mikerock12/slt-downloader/releases/tag/v1.2.0):
 
-- `SLT-Downloader-Windows-1.1.1.exe`
-- `SLT-Downloader-Android-1.1.1.apk`
+- `SLT-Downloader-Windows-1.2.0.exe`
+- `SLT-Downloader-Android-1.2.0.apk`
 - `SHA256SUMS.txt`
 
 O executável Windows não tem assinatura digital comercial. O APK é instalado fora da Play Store.
@@ -63,6 +71,14 @@ Android, com JDK 17 e SDK 35/36:
 cd android
 .\gradlew.bat testReleaseUnitTest assembleRelease
 ```
+
+## Publicação
+
+O workflow de release testa os dois apps e prepara um rascunho com o executável Windows. O APK do runner usa uma chave temporária e serve somente para validação. Na máquina com a chave de lançamento, use PowerShell 7.3 ou posterior e execute o comando abaixo no commit da tag. O script recompila o Android, confere o certificado e os hashes e publica o rascunho.
+
+    ./scripts/finish-release.ps1 -Version 1.2.0
+
+Use a mesma chave nas versões seguintes. O APK da 1.2.0 tem uma assinatura diferente dos APKs antigos do CI e pode exigir reinstalação.
 
 ## Licença
 

@@ -15,7 +15,9 @@ internal sealed class MainForm : Form
     private readonly Label _status = new();
     private readonly Label _hint = new();
     private readonly PluginManager _plugins = new();
-    private readonly DownloadEngine _engine;
+    private readonly Button _chooseFolder = new(), _resetFolder = new();
+    private readonly Label _folderLabel = new() { AutoEllipsis = true, UseMnemonic = false };
+    private string _directory = DownloadEngine.DefaultOutputDirectory;
     private CancellationTokenSource? _cts;
     private string? _lastFile;
 
@@ -34,7 +36,6 @@ internal sealed class MainForm : Form
 
     public MainForm()
     {
-        _engine = new DownloadEngine(_plugins);
         Text = "SLT Downloader";
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(18, 18, 18);
@@ -42,8 +43,8 @@ internal sealed class MainForm : Form
         Font = new Font("Segoe UI", 10.5f);
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        MinimumSize = new Size(640, 580);
-        ClientSize = new Size(720, 610);
+        MinimumSize = new Size(640, 628);
+        ClientSize = new Size(720, 658);
         AutoScroll = true;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         var orange = Color.FromArgb(255, 122, 26);
@@ -91,8 +92,26 @@ internal sealed class MainForm : Form
                 _lastFile = _files[i];
             UpdateFileButtons();
         };
+        var about = new Button();
+        StyleButton(about, "Sobre", gray, Color.White);
+        about.Click += (_, _) => ShowAbout();
+        StyleButton(_chooseFolder, "Escolher pasta", gray, Color.White);
+        StyleButton(_resetFolder, "Padrão", gray, Color.White);
+        _chooseFolder.Click += (_, _) =>
+        {
+            using var picker = new FolderBrowserDialog
+            {
+                Description = "Onde salvar os próximos downloads?",
+                UseDescriptionForTitle = true, ShowNewFolderButton = true, SelectedPath = _directory
+            };
+            if (picker.ShowDialog(this) == DialogResult.OK) SetDirectory(picker.SelectedPath);
+        };
+        _resetFolder.Click += (_, _) => SetDirectory(DownloadEngine.DefaultOutputDirectory);
+        try { _directory = DownloadFolder.Load(); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Não foi possível ler a pasta salva"); }
+        _folderLabel.Text = "Salvar em  ·  " + _directory;
         _hint.ForeColor = Color.Silver;
-        _hint.Text = "Downloads\\SLT Downloader  ·  Selecione um item concluído para abrir ou compartilhar.\nUse apenas conteúdo que você tem direito de baixar.";
+        _hint.Text = "Selecione um item concluído para abrir ou compartilhar.\nUse apenas conteúdo que você tem direito de baixar.";
         _status.AutoEllipsis = true;
         _status.UseMnemonic = false;
         const AnchorStyles left = AnchorStyles.Top | AnchorStyles.Left;
@@ -105,6 +124,7 @@ internal sealed class MainForm : Form
             c.Anchor = anchor;
             Controls.Add(c);
         }
+        Put(about, 592, 28, 100, 34, right);
         Put(title, 23, 23, 400, 46);
         Put(subtitle, 28, 70, 620, 25);
         Put(_url, 28, 110, 422, 32, stretch);
@@ -117,13 +137,16 @@ internal sealed class MainForm : Form
         Put(_video, 28, 205, 324, 48, stretch);
         Put(_audio, 368, 205, 324, 48, right);
         Put(_normalize, 28, 263, 520, 28);
-        Put(_progress, 28, 300, 664, 12, stretch);
-        Put(_status, 28, 321, 664, 45, stretch);
-        Put(_queue, 28, 370, 664, 116, stretch | AnchorStyles.Bottom);
-        Put(_openFile, 28, 500, 160, 40, bottom);
-        Put(_share, 198, 500, 160, 40, bottom);
-        Put(_open, 368, 500, 160, 40, bottom);
-        Put(_hint, 28, 552, 664, 54, bottom | AnchorStyles.Right);
+        Put(_folderLabel, 28, 305, 427, 26, stretch);
+        Put(_chooseFolder, 464, 298, 138, 36, right);
+        Put(_resetFolder, 610, 298, 82, 36, right);
+        Put(_progress, 28, 348, 664, 12, stretch);
+        Put(_status, 28, 369, 664, 45, stretch);
+        Put(_queue, 28, 418, 664, 116, stretch | AnchorStyles.Bottom);
+        Put(_openFile, 28, 548, 160, 40, bottom);
+        Put(_share, 198, 548, 160, 40, bottom);
+        Put(_open, 368, 548, 160, 40, bottom);
+        Put(_hint, 28, 600, 664, 54, bottom | AnchorStyles.Right);
         Shown += async (_, _) => await PreparePluginsAsync();
         FormClosing += (_, _) => _cts?.Cancel();
         AllowDrop = true;
@@ -307,6 +330,7 @@ internal sealed class MainForm : Form
             links = [url];
         }
 
+        var engine = new DownloadEngine(_plugins, _directory);
         var settings = _settings with
         {
             Resolution = DownloadSettings.Resolutions[_videoQuality.SelectedIndex],
@@ -338,7 +362,7 @@ internal sealed class MainForm : Form
                 });
                 try
                 {
-                    var path = await _engine.DownloadAsync(links[i], mode, progress, cts.Token, settings);
+                    var path = await engine.DownloadAsync(links[i], mode, progress, cts.Token, settings);
                     _files[i] = path;
                     _queue.Items[i] = $"{i + 1} · 100% · {Path.GetFileName(path)}";
                     done++;
@@ -373,10 +397,12 @@ internal sealed class MainForm : Form
         _url.Enabled = _paste.Enabled = _ready && !busy && _links == null;
         _videoMore.Enabled = _audioMore.Enabled = _videoQuality.Enabled = _audioQuality.Enabled =
             _import.Enabled = _normalize.Enabled = _audio.Enabled = _ready && !busy;
+        _chooseFolder.Enabled = _cts == null;
+        _resetFolder.Enabled = _chooseFolder.Enabled && _directory != DownloadEngine.DefaultOutputDirectory;
         _video.Enabled = _ready;
         UpdateFileButtons();
         if (status is not null) _status.Text = status;
-        UseWaitCursor = busy && _cts is null;
+
     }
 
     private void UpdateFileButtons()
@@ -421,17 +447,89 @@ internal sealed class MainForm : Form
         }
     }
 
+
+    private void SetDirectory(string path)
+    {
+        try
+        {
+            DownloadFolder.Store(path);
+            _directory = path;
+            _folderLabel.Text = "Salvar em  ·  " + path;
+            _resetFolder.Enabled = path != DownloadEngine.DefaultOutputDirectory;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Não foi possível salvar a pasta");
+        }
+    }
+
     private void OpenOutput()
     {
-        var folder = DownloadEngine.DefaultOutputDirectory;
-        Directory.CreateDirectory(folder);
-        var target = _lastFile is not null && File.Exists(_lastFile) ? _lastFile : folder;
-        Process.Start(new ProcessStartInfo
+        try
         {
-            FileName = "explorer.exe",
-            Arguments = _lastFile is not null && File.Exists(_lastFile) ? $"/select,\"{_lastFile}\"" : $"\"{folder}\"",
-            UseShellExecute = true
-        });
-        _ = target;
+            Directory.CreateDirectory(_directory);
+            if (_lastFile is not null && File.Exists(_lastFile) &&
+                string.Equals(Path.GetDirectoryName(_lastFile), _directory, StringComparison.OrdinalIgnoreCase))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_lastFile}\"") { UseShellExecute = true });
+            }
+            else Process.Start(new ProcessStartInfo(_directory) { UseShellExecute = true });
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Não foi possível abrir a pasta"); }
+    }
+
+    private void ShowAbout()
+    {
+        using var dialog = new Form
+        {
+            Text = "Sobre o SLT Downloader", StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            AutoScaleMode = AutoScaleMode.Dpi, AutoScaleDimensions = new SizeF(96, 96),
+            Font = Font, BackColor = BackColor, ForeColor = ForeColor, ClientSize = new Size(490, 330)
+        };
+        using var cancel = new CancellationTokenSource();
+        dialog.FormClosed += (_, _) => cancel.Cancel();
+        var info = new Label
+        {
+            Bounds = new Rectangle(22, 20, 448, 144),
+            Text = $"SLT Downloader  {AppUpdate.Current}  ·  Windows x64\n" +
+                "Smells Like Tech  ·  GPL-3.0\n\n" +
+                "Downloads de vídeo e áudio com yt-dlp e FFmpeg.\n" +
+                "O yt-dlp é atualizado na abertura. O botão abaixo verifica a versão do aplicativo."
+        };
+        var result = new Label { Bounds = new Rectangle(22, 167, 448, 56), ForeColor = _audio.BackColor };
+        var check = new Button { Bounds = new Rectangle(22, 225, 446, 42) };
+        StyleButton(check, "Verificar atualizações", _video.BackColor, Color.Black);
+        var project = new Button { Bounds = new Rectangle(22, 277, 216, 36) };
+        var portal = new Button { Bounds = new Rectangle(250, 277, 218, 36) };
+        StyleButton(project, "Código e licença", Color.FromArgb(48, 48, 48), Color.White);
+        StyleButton(portal, "Portal de downloads", project.BackColor, Color.White);
+        void Browse(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) { result.Text = ex.Message; }
+        }
+        project.Click += (_, _) => Browse(AppUpdate.Project);
+        portal.Click += (_, _) => Browse(AppUpdate.Portal);
+        check.Click += async (_, _) =>
+        {
+            check.Enabled = false;
+            result.Text = "Consultando a versão do aplicativo…";
+            try
+            {
+                var latest = await AppUpdate.LatestAsync(cancel.Token);
+                if (cancel.IsCancellationRequested) return;
+                result.Text = latest > AppUpdate.Current
+                    ? $"Versão {latest} disponível. Abra o portal para baixar."
+                    : $"Nenhuma atualização disponível. Versão publicada: {latest}.";
+            }
+            catch (Exception)
+            {
+                if (!cancel.IsCancellationRequested) result.Text = "Não foi possível consultar o portal. Tente novamente.";
+            }
+            finally { if (!cancel.IsCancellationRequested) check.Enabled = true; }
+        };
+        dialog.Controls.AddRange([info, result, check, project, portal]);
+        dialog.ShowDialog(this);
     }
 }

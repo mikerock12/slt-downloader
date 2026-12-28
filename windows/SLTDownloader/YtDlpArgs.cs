@@ -5,15 +5,17 @@ internal static class YtDlpArgs
     public static IReadOnlyList<string> Build(DownloadMode mode, string url, string outputDirectory, string ffmpegDirectory, DownloadSettings? settings = null)
     {
         settings ??= new();
-        var output = Path.Combine(outputDirectory, "%(title).125B [%(id)s].%(ext)s");
+        // Nome interno curto. O título em JSON mantém espaços, acentos e pontuação.
+        var folder = outputDirectory.Replace("%", "%%");
+        var output = Path.Combine(folder, "source.%(ext)s");
         var args = new List<string>
         {
             "--ignore-config", "--no-playlist",
             "--encoding", "utf-8",
             "--newline",
             "--no-mtime",
-            "--windows-filenames",
-            "--restrict-filenames",
+            "--print-to-file", "before_dl:[%(title)j,%(extractor)j,%(id)j]", Path.Combine(folder, "title.json"),
+            "--no-simulate", "--progress",
             "--no-colors",
             "--no-warnings",
             "-o", output,

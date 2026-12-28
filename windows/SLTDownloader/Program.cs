@@ -8,7 +8,7 @@ internal static class Program
         if (args.Length > 0 && args[0] is "--help" or "-h")
         {
             AttachConsole();
-            Console.WriteLine("SLT Downloader 1.1.1");
+            Console.WriteLine("SLT Downloader 1.2.0");
             Console.WriteLine("Uso: SLTDownloader.exe");
             Console.WriteLine("     SLTDownloader.exe --baixar-video URL");
             Console.WriteLine("     SLTDownloader.exe --baixar-audio URL");
@@ -39,7 +39,7 @@ internal static class Program
         {
             var plugins = new PluginManager();
             await plugins.EnsureAsync(new Progress<string>(Console.WriteLine), CancellationToken.None);
-            var engine = new DownloadEngine(plugins);
+            var engine = new DownloadEngine(plugins, DownloadFolder.Load());
             var path = await engine.DownloadAsync(url, mode, new Progress<DownloadProgress>(p =>
             {
                 if (p.Percent >= 0)

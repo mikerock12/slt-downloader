@@ -56,7 +56,26 @@ class MainActivity : ComponentActivity() {
                 val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
                     it?.let { uri -> importList(uri) }
                 }
-                val enabled = ready && !busy
+                var about by remember { mutableStateOf(false) }
+                if (about) AboutDialog { about = false }
+                val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+                    if (it != null) selectFolder(it)
+                }
+                var pending by remember { mutableStateOf<DownloadMode?>(null) }
+                val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+                    if (allowed) pending?.let { start(it) }
+                    else status = "Para salvar sem essa permissão, use Escolher pasta."
+                    pending = null
+                }
+                val enabled = ready && !busy && pending == null
+                fun download(mode: DownloadMode) {
+                    val permission = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    if (android.os.Build.VERSION.SDK_INT < 29 && folder == null &&
+                        checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        pending = mode
+                        storagePermission.launch(permission)
+                    } else start(mode)
+                }
                 var advanced by remember { mutableStateOf<DownloadMode?>(null) }
                 advanced?.let { mode ->
                     SettingsDialog(mode, settings, { advanced = null }) {
@@ -80,7 +99,11 @@ class MainActivity : ComponentActivity() {
                         .padding(top = 28.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.Top
                 ) {
-                    Text("SLT Downloader", color = orange, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("SLT Downloader", modifier = Modifier.weight(1f), color = orange,
+                            fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = { about = true }) { Text("Sobre") }
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Cole um link ou importe um TXT com um link por linha.",
@@ -113,7 +136,7 @@ class MainActivity : ComponentActivity() {
                                 val text = clip.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)
                                 if (!text.isNullOrBlank()) url = text.toString().trim()
                             }, enabled = enabled) { Text("Colar") }
-                        } else Text("${links.size} link(s)")
+                        } else Text("${links.size} link(s)", color = Color.White)
                         OutlinedButton(onClick = {
                             if (links.isEmpty()) picker.launch(arrayOf("text/plain", "application/octet-stream"))
                             else clearList()
@@ -127,7 +150,7 @@ class MainActivity : ComponentActivity() {
                             Quality("Vídeo", videoChoices, settings.resolution, enabled, { advanced = DownloadMode.VIDEO }) {
                                 settings = settings.copy(resolution = it)
                             }
-                            Button(onClick = { start(DownloadMode.VIDEO) }, enabled = enabled,
+                            Button(onClick = { download(DownloadMode.VIDEO) }, enabled = enabled,
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = orange, contentColor = Color.Black)
                             ) { Text("Baixar ${settings.videoFormat.uppercase()}") }
@@ -136,7 +159,7 @@ class MainActivity : ComponentActivity() {
                             Quality("Áudio", audioChoices, settings.bitrate, enabled, { advanced = DownloadMode.AUDIO }) {
                                 settings = settings.copy(bitrate = it, sampleRate = if (it == 320) 48000 else 44100, channels = 2)
                             }
-                            Button(onClick = { start(DownloadMode.AUDIO) }, enabled = enabled,
+                            Button(onClick = { download(DownloadMode.AUDIO) }, enabled = enabled,
                                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFBA5C), contentColor = Color.Black)
                             ) { Text("Baixar ${settings.audioFormat.uppercase()}") }
@@ -149,6 +172,19 @@ class MainActivity : ComponentActivity() {
                     }) {
                         Checkbox(settings.normalize, null, enabled = enabled, modifier = Modifier.padding(12.dp))
                         Text("Normalizar o áudio da lista", color = Color.White, fontSize = 14.sp)
+                    }
+                    Text(
+                        folder?.let { "Salvar em · ${it.label}" }
+                            ?: "Vídeos em Movies/SLT Downloader\nÁudios em Music/SLT Downloader",
+                        color = Color.LightGray, fontSize = 13.sp
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = enabled, onClick = { folderPicker.launch(folder?.tree) }) {
+                            Text("Escolher pasta")
+                        }
+                        if (folder != null) TextButton(enabled = enabled, onClick = { selectFolder(null) }) {
+                            Text("Usar padrão")
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(
@@ -193,12 +229,6 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(18.dp))
                     Text(
                         "YouTube, Instagram, Facebook, X, Threads, TikTok, Kwai e outros sites suportados pelo yt-dlp. Use só com conteúdo que você tem direito de baixar.",
-                        color = Color(0xFFA0A0A0),
-                        fontSize = 13.sp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Vídeos: Movies/SLT Downloader · Áudios: Music/SLT Downloader",
                         color = Color(0xFFA0A0A0),
                         fontSize = 13.sp
                     )
