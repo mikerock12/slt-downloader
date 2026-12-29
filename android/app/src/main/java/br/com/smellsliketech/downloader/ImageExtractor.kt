@@ -2,9 +2,12 @@ package br.com.smellsliketech.downloader
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
+import java.util.zip.GZIPInputStream
 
 object ImageExtractor {
     private val directImageExt = Regex("""\.(?:jpe?g|png|webp|gif|bmp|avif)(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
@@ -41,6 +44,12 @@ object ImageExtractor {
         if (redditPostPattern.containsMatchIn(resolved)) {
             val entries = tryExtractReddit(resolved)
             if (entries.isNotEmpty()) return wrap(entries, entries.first().title, resolved)
+        }
+
+        if (UrlResolver.isGoogleSearchUrl(resolved)) {
+            val googleEntries = parseGoogleShareSearchUrl(resolved)
+            if (googleEntries.isNotEmpty()) return wrap(googleEntries, googleEntries.first().title, resolved)
+            return CarouselInspection(true, null, 0, 0, emptyList(), resolved, isImageCollection = true)
         }
 
         val httpEntries = tryExtractFromHttp(resolved)
@@ -201,6 +210,38 @@ object ImageExtractor {
                 )
             }
             list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    internal fun parseGoogleShareSearchUrl(url: String): List<CarouselEntry> {
+        val parsed = try { URL(url) } catch (_: Exception) { return emptyList() }
+        val query = parsed.query.orEmpty()
+        val imgUrl = UrlResolver.extractQueryParam(query, "imgurl")
+        val queryTitle = UrlResolver.extractQueryParam(query, "q")?.ifBlank { null } ?: "Imagem"
+        if (!imgUrl.isNullOrBlank() &&
+            (imgUrl.startsWith("http://", ignoreCase = true) || imgUrl.startsWith("https://", ignoreCase = true))
+        ) {
+            return listOf(CarouselEntry(1, "1", queryTitle, imgUrl, null, null, null, 1, true, imgUrl, "Imagem"))
+        }
+
+        val shmd = UrlResolver.extractQueryParam(query, "shmd") ?: return emptyList()
+        return try {
+            val pad = (4 - shmd.length % 4) % 4
+            val padded = shmd + "=".repeat(pad)
+            val compressed = Base64.getUrlDecoder().decode(padded)
+            val text = GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val seen = linkedSetOf<String>()
+            val pattern = Regex("""https?://[^\u0000-\u001F\s"'<>]+""")
+            for (m in pattern.findAll(text)) {
+                val found = m.value.trimEnd('*', '.', ',', ';')
+                seen.add(found)
+            }
+            val list = seen.toList()
+            list.mapIndexed { idx, found ->
+                CarouselEntry(idx + 1, (idx + 1).toString(), queryTitle, found, null, null, null, list.size, true, found, "Imagem")
+            }
         } catch (_: Exception) {
             emptyList()
         }

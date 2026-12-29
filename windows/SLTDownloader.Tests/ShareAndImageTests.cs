@@ -9,6 +9,9 @@ public class ShareAndImageTests
 {
     [Theory]
     [InlineData("https://www.instagram.com/share/Fd3DBMUit", true)]
+    [InlineData("https://share.google/UYDpBMBMJKxJBatpJ", true)]
+    [InlineData("https://www.google.com/url?q=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ", true)]
+    [InlineData("https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fv", true)]
     [InlineData("https://instagr.am/p/DhhHVi0gl2E/", true)]
     [InlineData("https://vm.tiktok.com/ZM123456/", true)]
     [InlineData("https://fb.watch/abc123/", true)]
@@ -17,6 +20,63 @@ public class ShareAndImageTests
     public void IdentificaLinksShareECurtosParaResolucao(string url, bool expected)
     {
         Assert.Equal(expected, UrlResolver.NeedsResolution(url));
+    }
+
+    [Fact]
+    public async Task ResolveShareGoogleSemFazerGetNaBuscaDoGoogle()
+    {
+        var searchRequested = false;
+        var handler = new FakeRedirectHandler(req =>
+        {
+            var u = req.RequestUri!.ToString();
+            if (u == "https://share.google/UYDpBMBMJKxJBatpJ")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("https://www.google.com/share.google?q=UYDpBMBMJKxJBatpJ");
+                return r;
+            }
+            if (u == "https://www.google.com/share.google?q=UYDpBMBMJKxJBatpJ")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.MovedPermanently);
+                r.Headers.Location = new Uri("https://www.google.com/search?q=barao+vermelho&ibp=video&shmd=abc");
+                return r;
+            }
+            if (u.Contains("/search"))
+                searchRequested = true;
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        });
+
+        using var client = new HttpClient(handler);
+        var resolved = await UrlResolver.ResolveAsync("https://share.google/UYDpBMBMJKxJBatpJ", CancellationToken.None, client);
+        Assert.False(searchRequested);
+        Assert.Equal("https://www.google.com/search?q=barao+vermelho&ibp=video&shmd=abc", resolved);
+    }
+
+    [Fact]
+    public void DesembrulhaLinksGoogleUrlImgresELInstagram()
+    {
+        Assert.Equal(
+            "https://youtu.be/dQw4w9WgXcQ",
+            UrlResolver.UnwrapRedirectWrapper("https://www.google.com/url?q=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ&sa=U"));
+        Assert.Equal(
+            "https://cdn.example.com/foto.jpg",
+            UrlResolver.UnwrapRedirectWrapper("https://www.google.com/imgres?imgurl=https%3A%2F%2Fcdn.example.com%2Ffoto.jpg&imgrefurl=https%3A%2F%2Fexample.com"));
+        Assert.Equal(
+            "https://example.com/post",
+            UrlResolver.UnwrapRedirectWrapper("https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fpost"));
+    }
+
+    [Fact]
+    public void TraduzEDetectaErro429ComoTransitorio()
+    {
+        const string err = "ERROR: [generic] UYDp: Unable to download webpage: HTTP Error 429: Too Many Requests";
+        Assert.True(DownloadEngine.IsTransientError(err));
+        Assert.Contains("429", DownloadEngine.ShortError(err));
+        Assert.Contains("limitou temporariamente", DownloadEngine.ShortError(err));
+
+        var args = YtDlpArgs.Build(DownloadMode.Video, "https://example.com/v", @"C:\Out", @"C:\Plugins");
+        Assert.Contains("--retries", args);
+        Assert.Contains("--retry-sleep", args);
     }
 
     [Fact]

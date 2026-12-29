@@ -12,6 +12,9 @@ class ShareAndImageTest {
     @Test
     fun identificaENormalizaLinksShareECurtos() {
         assertTrue(UrlResolver.needsResolution("https://www.instagram.com/share/Fd3DBMUit"))
+        assertTrue(UrlResolver.needsResolution("https://share.google/UYDpBMBMJKxJBatpJ"))
+        assertTrue(UrlResolver.needsResolution("https://www.google.com/url?q=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ"))
+        assertTrue(UrlResolver.needsResolution("https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fv"))
         assertTrue(UrlResolver.needsResolution("https://vm.tiktok.com/ZM123456/"))
         assertTrue(UrlResolver.needsResolution("https://fb.watch/abc123/"))
         assertFalse(UrlResolver.needsResolution("https://www.instagram.com/p/DhhHVi0gl2E/"))
@@ -19,7 +22,19 @@ class ShareAndImageTest {
             "https://www.instagram.com/p/DhhHVi0gl2E/",
             UrlResolver.normalizeCanonical("https://www.instagram.com/p/DhhHVi0gl2E/?img_index=3&bqrl=xyz")
         )
+        assertEquals(
+            "https://youtu.be/dQw4w9WgXcQ",
+            UrlResolver.unwrapRedirectWrapper("https://www.google.com/url?q=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ&sa=U")
+        )
+        assertEquals(
+            "https://cdn.example.com/foto.jpg",
+            UrlResolver.unwrapRedirectWrapper("https://www.google.com/imgres?imgurl=https%3A%2F%2Fcdn.example.com%2Ffoto.jpg")
+        )
         assertTrue(MediaCarousel.mayContainMultipleVideos("https://www.instagram.com/share/Fd3DBMUit"))
+        assertTrue(DownloadEngine.isTransientError("HTTP Error 429: Too Many Requests"))
+        val opts = YtDlpOptions.apply(DownloadMode.VIDEO, "/tmp/out.%(ext)s")
+        assertTrue(opts.contains("--retries" to "5"))
+        assertTrue(opts.contains("--retry-sleep" to "http:exp=2:20"))
     }
 
     @Test
