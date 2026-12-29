@@ -1,13 +1,20 @@
 package br.com.smellsliketech.downloader
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.SystemClock
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import org.json.JSONArray
 import java.util.UUID
 import kotlin.math.ceil
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class DownloadEngine(private val context: Context, private val folder: DownloadFolder? = null) {
     private val id = UUID.randomUUID().toString()
@@ -39,6 +46,111 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
             .map { it.trim() }
             .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
             .toList()
+    }
+
+    fun dumpSingleJson(url: String): String {
+        val request = YoutubeDLRequest(url)
+        val plugins = PluginInstaller.install(context).absolutePath
+        request.addCommands(
+            listOf(
+                "--ignore-errors",
+                "--dump-single-json",
+                "--no-warnings",
+                "--plugin-dirs", plugins
+            )
+        )
+        check(!cancelled)
+        val captured = StringBuilder()
+        return try {
+            val response = YoutubeDL.getInstance().execute(request, id) { _, _, line ->
+                if (!line.isNullOrBlank()) {
+                    synchronized(captured) { captured.appendLine(line) }
+                }
+            }
+            response.out.ifBlank { synchronized(captured) { captured.toString() } }
+        } catch (_: Exception) {
+            synchronized(captured) { captured.toString() }
+        }
+    }
+
+    fun downloadImage(
+        target: DownloadTarget,
+        settings: DownloadSettings,
+        report: (Float, String) -> Unit
+    ): PublishedMedia {
+        val sourceUrl = target.directMediaUrl ?: target.url
+        val dir = File(context.cacheDir, UUID.randomUUID().toString())
+        check(dir.mkdir())
+        try {
+            report(15f, "Baixando imagem…")
+            check(!cancelled)
+            val connection = URL(sourceUrl).openConnection() as HttpURLConnection
+            val bytes = try {
+                connection.connectTimeout = 15000
+                connection.readTimeout = 25000
+                connection.instanceFollowRedirects = true
+                connection.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                )
+                check(connection.responseCode in 200..299) { "Falha ao baixar imagem (${connection.responseCode})." }
+                connection.inputStream.use { it.readBytes() }
+            } finally {
+                connection.disconnect()
+            }
+            check(!cancelled)
+            report(60f, "Processando imagem…")
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: error("Não foi possível decodificar a imagem baixada.")
+            val processed = try {
+                val maxSide = settings.imageResolution
+                if (maxSide > 0 && (decoded.width > maxSide || decoded.height > maxSide)) {
+                    val scale = min(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height)
+                    val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+                    val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+            } catch (e: Exception) {
+                decoded.recycle()
+                throw e
+            }
+
+            val ext = when (settings.imageFormat.lowercase()) {
+                "png" -> "png"
+                "webp" -> "webp"
+                else -> "jpg"
+            }
+            val title = SiteTitle.original(target.suggestedTitle.orEmpty(), "image", target.playlistIndex?.toString() ?: "1")
+            val destination = File(dir, "publish").also { check(it.mkdir()) }
+            val named = File(destination, SiteTitle.fileName(title, ext))
+            try {
+                named.outputStream().use { out ->
+                    val quality = settings.imageQuality.coerceIn(10, 100)
+                    val compressFormat = when (ext) {
+                        "png" -> Bitmap.CompressFormat.PNG
+                        "webp" -> if (Build.VERSION.SDK_INT >= 30) {
+                            Bitmap.CompressFormat.WEBP_LOSSY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            Bitmap.CompressFormat.WEBP
+                        }
+                        else -> Bitmap.CompressFormat.JPEG
+                    }
+                    check(processed.compress(compressFormat, quality, out)) { "Falha ao salvar a imagem." }
+                }
+            } finally {
+                processed.recycle()
+            }
+            check(!cancelled)
+            report(100f, "Salvando imagem…")
+            return GalleryPublisher.publish(context, named, DownloadMode.IMAGE, folder)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     fun inspectCarousel(url: String): CarouselInspection {
@@ -125,7 +237,7 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
             val named = File(destination, SiteTitle.fileName(title, file.extension))
             check(file.renameTo(named)) { "Não foi possível preparar o arquivo." }
             report(100f, "Salvando arquivo…")
-            return GalleryPublisher.publish(context, named, video, folder)
+            return GalleryPublisher.publish(context, named, mode, folder)
         } finally {
             dir.deleteRecursively()
         }

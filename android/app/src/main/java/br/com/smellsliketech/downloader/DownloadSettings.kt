@@ -7,7 +7,10 @@ data class DownloadSettings(
     val bitrate: Int = 320,
     val sampleRate: Int = 48000,
     val channels: Int = 2,
-    val normalize: Boolean = false
+    val normalize: Boolean = false,
+    val imageFormat: String = "jpg",
+    val imageResolution: Int = 0,
+    val imageQuality: Int = 92
 ) {
     fun convertArgs(mode: DownloadMode): List<String> = if (mode == DownloadMode.AUDIO) {
         listOf("-vn", "-c:a", if (audioFormat == "mp3") "libmp3lame" else "aac",

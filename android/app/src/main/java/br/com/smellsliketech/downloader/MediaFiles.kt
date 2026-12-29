@@ -3,13 +3,18 @@ package br.com.smellsliketech.downloader
 import java.io.File
 
 object MediaFiles {
-    private val extensions = setOf("mp4", "mkv", "webm", "mov", "m4a", "mp3", "opus", "ogg", "wav", "aac", "flac")
+    private val extensions = setOf(
+        "mp4", "mkv", "webm", "mov",
+        "m4a", "mp3", "opus", "ogg", "wav", "aac", "flac",
+        "jpg", "jpeg", "png", "webp"
+    )
 
     fun isMedia(file: File): Boolean = file.isFile && file.extension.lowercase() in extensions
 
     fun mime(file: File): String = when (file.extension.lowercase()) {
         "mp4", "mkv", "webm", "mov" -> "video/*"
         "m4a", "mp3", "opus", "ogg", "wav", "aac", "flac" -> "audio/*"
+        "jpg", "jpeg", "png", "webp" -> "image/*"
         else -> "*/*"
     }
 
@@ -25,6 +30,9 @@ object MediaFiles {
         "wav" -> "audio/wav"
         "aac" -> "audio/aac"
         "flac" -> "audio/flac"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
         else -> "application/octet-stream"
     }
 
