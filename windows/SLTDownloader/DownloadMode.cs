@@ -3,5 +3,6 @@ namespace SLTDownloader;
 internal enum DownloadMode
 {
     Video,
-    Audio
+    Audio,
+    Image
 }

@@ -174,6 +174,27 @@ class MainActivity : ComponentActivity() {
                                 fontSize = 12.sp, color = Color.LightGray)
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                        Column(Modifier.weight(1f)) {
+                            Quality("Imagem", imageChoices, settings.imageResolution, enabled, { advanced = DownloadMode.IMAGE }) {
+                                val q = when (it) { 720 -> 75; 1080 -> 85; else -> 92 }
+                                settings = settings.copy(imageResolution = it, imageQuality = q)
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Button(
+                                onClick = { download(DownloadMode.IMAGE) },
+                                enabled = enabled,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5CC8FF), contentColor = Color.Black)
+                            ) {
+                                val fmt = settings.imageFormat.uppercase()
+                                Text(if (fmt == "PNG") "Baixar $fmt" else "Baixar $fmt · ${settings.imageQuality}%")
+                            }
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled) {
                         settings = settings.copy(normalize = !settings.normalize)
                     }) {
@@ -182,7 +203,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Text(
                         folder?.let { "Salvar em · ${it.label}" }
-                            ?: "Vídeos em Movies/SLT Downloader\nÁudios em Music/SLT Downloader",
+                            ?: "Vídeos em Movies/SLT Downloader · Áudios em Music/SLT Downloader\nImagens em Pictures/SLT Downloader",
                         color = Color.LightGray, fontSize = 13.sp
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {

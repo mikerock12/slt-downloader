@@ -4,7 +4,8 @@ internal static class MediaFiles
 {
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".mp4", ".mkv", ".webm", ".mov", ".m4a", ".mp3", ".opus", ".ogg", ".wav", ".aac", ".flac"
+        ".mp4", ".mkv", ".webm", ".mov", ".m4a", ".mp3", ".opus", ".ogg", ".wav", ".aac", ".flac",
+        ".jpg", ".jpeg", ".png", ".webp"
     };
 
     public static bool IsMedia(string path) =>

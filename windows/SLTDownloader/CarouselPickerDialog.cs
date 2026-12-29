@@ -11,11 +11,14 @@ internal sealed class CarouselPickerDialog : Form
     private readonly CancellationTokenSource _thumbCts = new();
     private readonly List<Image> _loadedImages = [];
 
+    private readonly bool _isImages;
+
     public IReadOnlyList<CarouselEntry> SelectedEntries { get; private set; } = [];
 
     public CarouselPickerDialog(CarouselInspection inspection)
     {
-        Text = "Escolher vídeos para baixar";
+        _isImages = inspection.IsImageCollection;
+        Text = _isImages ? "Escolher imagens para baixar" : "Escolher vídeos para baixar";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = false;
@@ -38,9 +41,10 @@ internal sealed class CarouselPickerDialog : Form
             > 1 => $" · {inspection.SkippedNonVideoCount} imagens ignoradas",
             _ => ""
         };
+        var noun = _isImages ? "imagens encontradas" : "vídeos encontrados";
         var header = new Label
         {
-            Text = $"{inspection.Entries.Count} vídeos encontrados{skippedNote}.\nMarque quais você quer baixar:",
+            Text = $"{inspection.Entries.Count} {noun}{skippedNote}.\nMarque quais você quer baixar:",
             ForeColor = Color.White,
             AutoSize = false,
             Bounds = new Rectangle(18, 14, 604, 46),
@@ -176,7 +180,10 @@ internal sealed class CarouselPickerDialog : Form
     private void UpdateConfirmButton()
     {
         var count = _items.Count(i => i.Check.Checked);
-        _download.Text = count == 1 ? "Baixar 1 vídeo" : $"Baixar {count} vídeos";
+        if (_isImages)
+            _download.Text = count == 1 ? "Baixar 1 imagem" : $"Baixar {count} imagens";
+        else
+            _download.Text = count == 1 ? "Baixar 1 vídeo" : $"Baixar {count} vídeos";
         _download.Enabled = count > 0;
     }
 

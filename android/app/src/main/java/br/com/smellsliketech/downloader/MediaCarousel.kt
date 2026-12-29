@@ -6,7 +6,9 @@ import kotlin.math.roundToInt
 data class DownloadTarget(
     val url: String,
     val playlistIndex: Int? = null,
-    val displayLabel: String? = null
+    val displayLabel: String? = null,
+    val directMediaUrl: String? = null,
+    val suggestedTitle: String? = null
 ) {
     val queueText: String get() = displayLabel?.takeIf { it.isNotBlank() } ?: url
 }
@@ -19,11 +21,16 @@ data class CarouselEntry(
     val width: Int?,
     val height: Int?,
     val durationSeconds: Int?,
-    val totalSlides: Int
+    val totalSlides: Int,
+    val isImage: Boolean = false,
+    val directMediaUrl: String? = null,
+    val kindBadge: String? = null
 ) {
     val summary: String
         get() {
-            val parts = mutableListOf("Item $playlistIndex de $totalSlides")
+            val parts = mutableListOf<String>()
+            if (!kindBadge.isNullOrBlank()) parts += kindBadge
+            parts += if (totalSlides > 1) "Item $playlistIndex de $totalSlides" else "Item $playlistIndex"
             if (width != null && width > 0 && height != null && height > 0) {
                 parts += "${width}×${height}"
             }
@@ -42,12 +49,14 @@ data class CarouselInspection(
     val collectionTitle: String?,
     val totalEntries: Int,
     val skippedNonVideoCount: Int,
-    val entries: List<CarouselEntry>
+    val entries: List<CarouselEntry>,
+    val canonicalUrl: String? = null,
+    val isImageCollection: Boolean = false
 )
 
 object MediaCarousel {
     private val socialMultiMediaPattern = Regex(
-        """^https?://(?:www\.|m\.|mobile\.)?(?:instagram\.com/(?:p|reel|reels|stories|highlights)/|threads\.(?:net|com)/|(?:x|twitter)\.com/[^/?#]+/status/|facebook\.com/(?:stories|posts|share|reel|watch)/|fb\.watch/|snapchat\.com/(?:stories|spotlight|add)/|bsky\.app/profile/[^/?#]+/post/|tiktok\.com/(?:@[^/?#]+/(?:photo|video)/|t/)|reddit\.com/r/[^/?#]+/comments/)""",
+        """^https?://(?:www\.|m\.|mobile\.)?(?:instagram\.com/(?:p|reel|reels|stories|highlights|share)/|instagr\.am/|ig\.me/|threads\.(?:net|com)/|(?:x|twitter)\.com/[^/?#]+/status/|t\.co/|facebook\.com/(?:stories|posts|share|reel|watch)/|fb\.watch/|snapchat\.com/(?:stories|spotlight|add)/|bsky\.app/profile/[^/?#]+/post/|tiktok\.com/(?:@[^/?#]+/(?:photo|video)/|t/)|(?:vm|vt)\.tiktok\.com/|reddit\.com/r/[^/?#]+/comments/)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -66,14 +75,15 @@ object MediaCarousel {
             return CarouselInspection(false, null, 0, 0, emptyList())
         }
 
+        val canonical = root.optString("webpage_url", "").trim().ifEmpty { null }
         val type = root.optString("_type", "")
         val collectionTitle = root.optString("title", "").trim().ifEmpty { null }
         if (!type.equals("playlist", ignoreCase = true) && !type.equals("multi_video", ignoreCase = true)) {
-            return CarouselInspection(false, collectionTitle, 1, 0, emptyList())
+            return CarouselInspection(false, collectionTitle, 1, 0, emptyList(), canonical)
         }
 
         val entriesArray = root.optJSONArray("entries")
-            ?: return CarouselInspection(false, collectionTitle, 0, 0, emptyList())
+            ?: return CarouselInspection(false, collectionTitle, 0, 0, emptyList(), canonical)
 
         val total = entriesArray.length()
         val entries = mutableListOf<CarouselEntry>()
@@ -115,7 +125,66 @@ object MediaCarousel {
             collectionTitle = collectionTitle,
             totalEntries = total,
             skippedNonVideoCount = skipped,
-            entries = entries
+            entries = entries,
+            canonicalUrl = canonical
+        )
+    }
+
+    fun extractThumbnailsFromDumpJson(output: String): List<CarouselEntry> {
+        val jsonLine = output.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.startsWith("{") && it.endsWith("}") }
+            ?: return emptyList()
+
+        val root = try {
+            JSONObject(jsonLine)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+
+        val rootTitle = root.optString("title", "").trim().ifEmpty { "Imagem" }
+        val entriesArray = root.optJSONArray("entries")
+        if (entriesArray != null && entriesArray.length() > 0) {
+            val total = entriesArray.length()
+            val results = mutableListOf<CarouselEntry>()
+            for (i in 0 until total) {
+                val item = entriesArray.optJSONObject(i) ?: continue
+                val thumb = pickThumbnail(item) ?: continue
+                val idx = optPositiveInt(item, "playlist_index") ?: (i + 1)
+                val id = item.optString("id", "").trim().ifEmpty { idx.toString() }
+                val title = item.optString("title", "").trim().ifEmpty { rootTitle }
+                results += CarouselEntry(
+                    playlistIndex = idx,
+                    id = id,
+                    title = title,
+                    thumbnailUrl = thumb,
+                    width = optPositiveInt(item, "width"),
+                    height = optPositiveInt(item, "height"),
+                    durationSeconds = null,
+                    totalSlides = total,
+                    isImage = true,
+                    directMediaUrl = thumb,
+                    kindBadge = "Capa"
+                )
+            }
+            if (results.isNotEmpty()) return results
+        }
+
+        val singleThumb = pickThumbnail(root) ?: return emptyList()
+        return listOf(
+            CarouselEntry(
+                playlistIndex = 1,
+                id = root.optString("id", "").trim().ifEmpty { "1" },
+                title = rootTitle,
+                thumbnailUrl = singleThumb,
+                width = optPositiveInt(root, "width"),
+                height = optPositiveInt(root, "height"),
+                durationSeconds = null,
+                totalSlides = 1,
+                isImage = true,
+                directMediaUrl = singleThumb,
+                kindBadge = "Imagem"
+            )
         )
     }
 

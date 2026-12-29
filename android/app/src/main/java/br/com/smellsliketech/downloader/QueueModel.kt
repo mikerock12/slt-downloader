@@ -106,7 +106,13 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
         pendingCarousel = null
         if (selected.isEmpty() || busy) return
         val targets = selected.map { entry ->
-            DownloadTarget(pending.url, entry.playlistIndex, "${entry.summary} · ${entry.title}")
+            DownloadTarget(
+                url = pending.inspection.canonicalUrl ?: pending.url,
+                playlistIndex = entry.playlistIndex,
+                displayLabel = "${entry.summary} · ${entry.title}",
+                directMediaUrl = entry.directMediaUrl ?: entry.thumbnailUrl,
+                suggestedTitle = entry.title
+            )
         }
         runTargets(targets, pending.mode)
     }
@@ -130,10 +136,42 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val targets = mutableListOf<DownloadTarget>()
             try {
-                for (link in queue) {
+                for (rawLink in queue) {
                     ensureActive()
                     if (worker.cancelled) break
-                    if (DownloadEngine.isAudioCollectionUrl(link)) {
+                    val link = if (UrlResolver.needsResolution(rawLink)) {
+                        status = "Resolvendo link compartilhado…"
+                        withContext(Dispatchers.IO) { UrlResolver.resolve(rawLink) }
+                    } else {
+                        UrlResolver.normalizeCanonical(rawLink)
+                    }
+
+                    if (mode == DownloadMode.IMAGE) {
+                        status = "Procurando imagens no link…"
+                        val inspection = withContext(Dispatchers.IO) {
+                            ImageExtractor.extract(link) { u -> worker.dumpSingleJson(u) }
+                        }
+                        if (inspection.entries.isEmpty()) {
+                            error("Nenhuma imagem pública encontrada neste link.")
+                        }
+                        if (inspection.entries.size > 1 && !fromList) {
+                            engine = null
+                            active = -1
+                            busy = false
+                            status = "${inspection.entries.size} imagens encontradas. Escolha quais baixar."
+                            pendingCarousel = PendingCarousel(inspection.canonicalUrl ?: link, mode, inspection)
+                            return@launch
+                        }
+                        targets.addAll(inspection.entries.map { entry ->
+                            DownloadTarget(
+                                url = inspection.canonicalUrl ?: link,
+                                playlistIndex = entry.playlistIndex,
+                                displayLabel = "${entry.summary} · ${entry.title}",
+                                directMediaUrl = entry.directMediaUrl ?: entry.thumbnailUrl,
+                                suggestedTitle = entry.title
+                            )
+                        })
+                    } else if (DownloadEngine.isAudioCollectionUrl(link)) {
                         status = "Lendo faixas do álbum/playlist…"
                         val tracks = withContext(Dispatchers.IO) { worker.expandCollection(link) }
                         if (tracks.isNotEmpty()) targets.addAll(tracks.map { DownloadTarget(it) })
@@ -141,24 +179,25 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
                     } else if (MediaCarousel.mayContainMultipleVideos(link)) {
                         status = "Analisando vídeos do carrossel / story…"
                         val inspection = withContext(Dispatchers.IO) { worker.inspectCarousel(link) }
+                        val resolvedUrl = UrlResolver.normalizeCanonical(inspection.canonicalUrl ?: link)
                         if (inspection.isMultiItem && inspection.entries.size == 1) {
                             val only = inspection.entries[0]
-                            targets.add(DownloadTarget(link, only.playlistIndex, "${only.summary} · ${only.title}"))
+                            targets.add(DownloadTarget(resolvedUrl, only.playlistIndex, "${only.summary} · ${only.title}"))
                         } else if (inspection.isMultiItem && inspection.entries.size > 1) {
                             if (!fromList) {
                                 engine = null
                                 active = -1
                                 busy = false
                                 status = "${inspection.entries.size} vídeos encontrados. Escolha quais baixar."
-                                pendingCarousel = PendingCarousel(link, mode, inspection)
+                                pendingCarousel = PendingCarousel(resolvedUrl, mode, inspection)
                                 return@launch
                             } else {
                                 targets.addAll(inspection.entries.map { entry ->
-                                    DownloadTarget(link, entry.playlistIndex, "${entry.summary} · ${entry.title}")
+                                    DownloadTarget(resolvedUrl, entry.playlistIndex, "${entry.summary} · ${entry.title}")
                                 })
                             }
                         } else {
-                            targets.add(DownloadTarget(link))
+                            targets.add(DownloadTarget(resolvedUrl))
                         }
                     } else {
                         targets.add(DownloadTarget(link))
@@ -210,11 +249,22 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
                 rows[i] = QueueRow("Baixando · ${target.queueText}")
                 try {
                     val media = withContext(Dispatchers.IO) {
-                        worker.download(target.url, mode, options, target.playlistIndex) { value, message ->
-                            viewModelScope.launch {
-                                if (engine === worker && active == i && !worker.cancelled) {
-                                    progress = (value / 100f).coerceIn(0f, 1f)
-                                    status = prefix + message
+                        if (mode == DownloadMode.IMAGE) {
+                            worker.downloadImage(target, options) { value, message ->
+                                viewModelScope.launch {
+                                    if (engine === worker && active == i && !worker.cancelled) {
+                                        progress = (value / 100f).coerceIn(0f, 1f)
+                                        status = prefix + message
+                                    }
+                                }
+                            }
+                        } else {
+                            worker.download(target.url, mode, options, target.playlistIndex) { value, message ->
+                                viewModelScope.launch {
+                                    if (engine === worker && active == i && !worker.cancelled) {
+                                        progress = (value / 100f).coerceIn(0f, 1f)
+                                        status = prefix + message
+                                    }
                                 }
                             }
                         }

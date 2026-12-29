@@ -3,7 +3,12 @@ using System.Text.RegularExpressions;
 
 namespace SLTDownloader;
 
-internal sealed record DownloadTarget(string Url, int? PlaylistIndex = null, string? DisplayLabel = null)
+internal sealed record DownloadTarget(
+    string Url,
+    int? PlaylistIndex = null,
+    string? DisplayLabel = null,
+    string? DirectMediaUrl = null,
+    string? SuggestedTitle = null)
 {
     public string QueueText => DisplayLabel is { Length: > 0 } label ? label : Url;
 }
@@ -16,13 +21,19 @@ internal sealed record CarouselEntry(
     int? Width,
     int? Height,
     int? DurationSeconds,
-    int TotalSlides)
+    int TotalSlides,
+    bool IsImage = false,
+    string? DirectMediaUrl = null,
+    string? KindBadge = null)
 {
     public string Summary
     {
         get
         {
-            var parts = new List<string> { $"Item {PlaylistIndex} de {TotalSlides}" };
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(KindBadge))
+                parts.Add(KindBadge);
+            parts.Add(TotalSlides > 1 ? $"Item {PlaylistIndex} de {TotalSlides}" : $"Item {PlaylistIndex}");
             if (Width is > 0 && Height is > 0)
                 parts.Add($"{Width}×{Height}");
             if (DurationSeconds is > 0)
@@ -40,20 +51,26 @@ internal sealed record CarouselInspection(
     string? CollectionTitle,
     int TotalEntries,
     int SkippedNonVideoCount,
-    IReadOnlyList<CarouselEntry> Entries);
+    IReadOnlyList<CarouselEntry> Entries,
+    string? CanonicalUrl = null,
+    bool IsImageCollection = false);
 
 internal static class MediaCarousel
 {
     private static readonly Regex SocialMultiMediaPattern = new(
         @"^https?://(?:www\.|m\.|mobile\.)?(?:" +
-        @"instagram\.com/(?:p|reel|reels|stories|highlights)/|" +
+        @"instagram\.com/(?:p|reel|reels|stories|highlights|share)/|" +
+        @"instagr\.am/|" +
+        @"ig\.me/|" +
         @"threads\.(?:net|com)/|" +
         @"(?:x|twitter)\.com/[^/?#]+/status/|" +
+        @"t\.co/|" +
         @"facebook\.com/(?:stories|posts|share|reel|watch)/|" +
         @"fb\.watch/|" +
         @"snapchat\.com/(?:stories|spotlight|add)/|" +
         @"bsky\.app/profile/[^/?#]+/post/|" +
         @"tiktok\.com/(?:@[^/?#]+/(?:photo|video)/|t/)|" +
+        @"(?:vm|vt)\.tiktok\.com/|" +
         @"reddit\.com/r/[^/?#]+/comments/" +
         @")",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -72,15 +89,16 @@ internal static class MediaCarousel
 
         using var doc = JsonDocument.Parse(jsonLine);
         var root = doc.RootElement;
+        var canonical = GetString(root, "webpage_url");
         var type = GetString(root, "_type");
         if (!string.Equals(type, "playlist", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(type, "multi_video", StringComparison.OrdinalIgnoreCase))
         {
-            return new(false, GetString(root, "title"), 1, 0, []);
+            return new(false, GetString(root, "title"), 1, 0, [], canonical);
         }
 
         if (!root.TryGetProperty("entries", out var entriesEl) || entriesEl.ValueKind != JsonValueKind.Array)
-            return new(false, GetString(root, "title"), 0, 0, []);
+            return new(false, GetString(root, "title"), 0, 0, [], canonical);
 
         var total = entriesEl.GetArrayLength();
         var entries = new List<CarouselEntry>();
@@ -121,7 +139,57 @@ internal static class MediaCarousel
                 total));
         }
 
-        return new(true, collectionTitle, total, skipped, entries);
+        return new(true, collectionTitle, total, skipped, entries, canonical);
+    }
+
+    public static IReadOnlyList<CarouselEntry> ExtractThumbnailsFromDumpJson(string output)
+    {
+        var jsonLine = output
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault(line => line.StartsWith('{') && line.EndsWith('}'));
+        if (string.IsNullOrWhiteSpace(jsonLine))
+            return [];
+
+        using var doc = JsonDocument.Parse(jsonLine);
+        var root = doc.RootElement;
+        var results = new List<CarouselEntry>();
+        var rootTitle = GetString(root, "title") ?? "Imagem";
+
+        if (root.TryGetProperty("entries", out var entriesEl) && entriesEl.ValueKind == JsonValueKind.Array)
+        {
+            var total = entriesEl.GetArrayLength();
+            for (var i = 0; i < total; i++)
+            {
+                var item = entriesEl[i];
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var thumb = PickThumbnail(item);
+                if (string.IsNullOrWhiteSpace(thumb)) continue;
+                var idx = GetInt(item, "playlist_index") ?? (i + 1);
+                var id = GetString(item, "id") ?? idx.ToString();
+                var title = GetString(item, "title") ?? rootTitle;
+                results.Add(new CarouselEntry(idx, id, title, thumb, GetInt(item, "width"), GetInt(item, "height"), null, total,
+                    IsImage: true, DirectMediaUrl: thumb, KindBadge: "Capa"));
+            }
+            if (results.Count > 0) return results;
+        }
+
+        var singleThumb = PickThumbnail(root);
+        if (!string.IsNullOrWhiteSpace(singleThumb))
+        {
+            results.Add(new CarouselEntry(
+                1,
+                GetString(root, "id") ?? "1",
+                rootTitle,
+                singleThumb,
+                GetInt(root, "width"),
+                GetInt(root, "height"),
+                null,
+                1,
+                IsImage: true,
+                DirectMediaUrl: singleThumb,
+                KindBadge: "Imagem"));
+        }
+        return results;
     }
 
     private static bool HasDownloadableMedia(JsonElement item)

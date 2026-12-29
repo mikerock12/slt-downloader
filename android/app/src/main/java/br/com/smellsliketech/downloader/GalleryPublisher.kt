@@ -17,24 +17,31 @@ data class PublishedMedia(
 )
 
 object GalleryPublisher {
-    fun publish(context: Context, file: File, video: Boolean, folder: DownloadFolder? = null): PublishedMedia {
+    fun publish(context: Context, file: File, video: Boolean, folder: DownloadFolder? = null): PublishedMedia =
+        publish(context, file, if (video) DownloadMode.VIDEO else DownloadMode.AUDIO, folder)
+
+    fun publish(context: Context, file: File, mode: DownloadMode, folder: DownloadFolder? = null): PublishedMedia {
         val mime = MediaFiles.concreteMime(file)
         if (folder != null) return folder.publish(context, file, mime)
         return if (Build.VERSION.SDK_INT >= 29) {
-            publishWithMediaStore(context, file, video, mime)
+            publishWithMediaStore(context, file, mode, mime)
         } else {
-            publishLegacy(context, file, video, mime)
+            publishLegacy(context, file, mode, mime)
         }
     }
 
-    private fun publishWithMediaStore(context: Context, file: File, video: Boolean, mime: String): PublishedMedia {
+    private fun publishWithMediaStore(context: Context, file: File, mode: DownloadMode, mime: String): PublishedMedia {
         val resolver = context.contentResolver
-        val collection = if (video) {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val collection = when (mode) {
+            DownloadMode.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            DownloadMode.AUDIO -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            DownloadMode.IMAGE -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
-        val folder = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
+        val folder = when (mode) {
+            DownloadMode.VIDEO -> Environment.DIRECTORY_MOVIES
+            DownloadMode.AUDIO -> Environment.DIRECTORY_MUSIC
+            DownloadMode.IMAGE -> Environment.DIRECTORY_PICTURES
+        }
         val relative = "$folder/SLT Downloader"
         val pending = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
@@ -60,9 +67,13 @@ object GalleryPublisher {
         return PublishedMedia(uri, name, mime, "$relative/$name")
     }
 
-    private fun publishLegacy(context: Context, file: File, video: Boolean, mime: String): PublishedMedia {
+    private fun publishLegacy(context: Context, file: File, mode: DownloadMode, mime: String): PublishedMedia {
         val root = Environment.getExternalStoragePublicDirectory(
-            if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
+            when (mode) {
+                DownloadMode.VIDEO -> Environment.DIRECTORY_MOVIES
+                DownloadMode.AUDIO -> Environment.DIRECTORY_MUSIC
+                DownloadMode.IMAGE -> Environment.DIRECTORY_PICTURES
+            }
         )
         val dir = File(root, "SLT Downloader")
         if (!dir.exists()) dir.mkdirs()

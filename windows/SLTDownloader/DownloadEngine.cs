@@ -98,6 +98,100 @@ internal sealed class DownloadEngine
             .ToList();
     }
 
+    private static readonly HttpClient ImageHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
+
+    public async Task<string> DumpSingleJsonAsync(string url, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var start = new ProcessStartInfo
+        {
+            FileName = _plugins.YtDlpPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        string[] args =
+        [
+            "--ignore-config",
+            "--ignore-errors",
+            "--dump-single-json",
+            "--encoding", "utf-8",
+            "--no-warnings",
+            "--no-colors",
+            "--plugin-dirs", _plugins.ExtractorPluginDirectory,
+            "--js-runtimes", "deno:" + _plugins.DenoPath,
+            url
+        ];
+        foreach (var arg in args)
+            start.ArgumentList.Add(arg);
+
+        using var process = new Process { StartInfo = start };
+        var stdout = new StringBuilder();
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) stdout.AppendLine(e.Data); };
+        if (!process.Start())
+            return "";
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        await using (cancellationToken.Register(() =>
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+        }))
+        {
+            await process.WaitForExitAsync().ConfigureAwait(false);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return stdout.ToString();
+    }
+
+    public async Task<string> DownloadImageAsync(
+        DownloadTarget target,
+        IProgress<DownloadProgress>? progress,
+        CancellationToken cancellationToken,
+        DownloadSettings? options = null)
+    {
+        var settings = options ?? new();
+        var sourceUrl = target.DirectMediaUrl ?? target.Url;
+        Directory.CreateDirectory(_directory);
+        var dir = Directory.CreateDirectory(Path.Combine(_directory, ".slt-" + Guid.NewGuid().ToString("N")[..10]));
+        try
+        {
+            progress?.Report(new(10, "Baixando imagem…"));
+            using var req = new HttpRequestMessage(HttpMethod.Get, sourceUrl);
+            req.Headers.TryAddWithoutValidation("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            using var resp = await ImageHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            var rawPath = Path.Combine(dir.FullName, "source.img");
+            await using (var input = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+            await using (var output = File.Create(rawPath))
+            {
+                await input.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+            }
+
+            var format = settings.ImageFormat.ToLowerInvariant();
+            if (format is not ("jpg" or "png" or "webp")) format = "jpg";
+            var converted = Path.Combine(dir.FullName, "result." + format);
+            progress?.Report(new(55, "Processando imagem…"));
+            string[] convert = ["-nostdin", "-y", "-i", rawPath, .. settings.ConvertArgs(DownloadMode.Image), converted];
+            await RunAsync(_plugins.FfmpegPath, convert, dir.FullName, progress, cancellationToken, "Convertendo imagem")
+                .ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var title = SiteTitle.Original(target.SuggestedTitle ?? "", "image", target.PlaylistIndex?.ToString() ?? "1");
+            progress?.Report(new(100, "Salvando imagem…"));
+            return SiteTitle.Save(converted, _directory, title, format);
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
     public async Task<CarouselInspection> InspectCarouselAsync(string url, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

@@ -44,11 +44,13 @@ fun CarouselPickerDialog(
         else -> " · ${inspection.skippedNonVideoCount} imagens ignoradas"
     }
 
+    val isImages = inspection.isImageCollection
+    val noun = if (isImages) "imagens encontradas" else "vídeos encontrados"
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                "Escolher vídeos",
+                if (isImages) "Escolher imagens" else "Escolher vídeos",
                 color = Color(0xFFFF7A1A),
                 fontWeight = FontWeight.SemiBold
             )
@@ -56,7 +58,7 @@ fun CarouselPickerDialog(
         text = {
             Column(Modifier.fillMaxWidth()) {
                 Text(
-                    "${inspection.entries.size} vídeos encontrados$skippedText.",
+                    "${inspection.entries.size} $noun$skippedText.",
                     color = Color(0xFFDCDCDC),
                     fontSize = 13.sp
                 )
@@ -159,7 +161,7 @@ private fun CarouselEntryCard(
                 )
             } else {
                 Text(
-                    text = if (failed) "Vídeo" else "…",
+                    text = if (failed) (if (entry.isImage) "Imagem" else "Vídeo") else "…",
                     color = Color(0xFFB0B0B0),
                     fontSize = 11.sp
                 )
