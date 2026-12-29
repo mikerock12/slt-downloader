@@ -98,12 +98,82 @@ internal sealed class DownloadEngine
             .ToList();
     }
 
+    public async Task<CarouselInspection> InspectCarouselAsync(string url, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var start = new ProcessStartInfo
+        {
+            FileName = _plugins.YtDlpPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        string[] args =
+        [
+            "--ignore-config",
+            "--ignore-errors",
+            "--dump-single-json",
+            "--encoding", "utf-8",
+            "--no-warnings",
+            "--no-colors",
+            "--plugin-dirs", _plugins.ExtractorPluginDirectory,
+            "--js-runtimes", "deno:" + _plugins.DenoPath,
+            url
+        ];
+        foreach (var arg in args)
+            start.ArgumentList.Add(arg);
+
+        using var process = new Process { StartInfo = start };
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is not null)
+                stdout.AppendLine(e.Data);
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (!string.IsNullOrWhiteSpace(e.Data))
+                stderr.AppendLine(e.Data);
+        };
+
+        if (!process.Start())
+            throw new InvalidOperationException("Não foi possível iniciar o yt-dlp para analisar o post.");
+
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        await using (cancellationToken.Register(() =>
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+        }))
+        {
+            await process.WaitForExitAsync().ConfigureAwait(false);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var inspection = MediaCarousel.ParseDumpJson(stdout.ToString());
+        if (inspection.IsMultiItem && inspection.Entries.Count == 0)
+        {
+            var err = stderr.ToString().Trim();
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(err)
+                ? "Nenhum vídeo encontrado neste carrossel ou story (apenas imagens)."
+                : ShortError(err));
+        }
+        return inspection;
+    }
+
     public async Task<string> DownloadAsync(
         string url,
         DownloadMode mode,
         IProgress<DownloadProgress>? progress,
         CancellationToken cancellationToken,
-        DownloadSettings? options = null)
+        DownloadSettings? options = null,
+        int? playlistIndex = null)
     {
         var settings = options ?? new();
         Directory.CreateDirectory(_directory);
@@ -111,7 +181,7 @@ internal sealed class DownloadEngine
         var dir = Directory.CreateDirectory(Path.Combine(_directory, ".slt-" + Guid.NewGuid().ToString("N")[..10]));
         try
         {
-            var args = YtDlpArgs.Build(mode, url, dir.FullName, _plugins.RootDirectory, settings);
+            var args = YtDlpArgs.Build(mode, url, dir.FullName, _plugins.RootDirectory, settings, playlistIndex);
             await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
             var file = dir.GetFiles().SingleOrDefault(f => MediaFiles.IsMedia(f.Name))?.FullName
                 ?? throw new InvalidOperationException("O arquivo baixado não foi encontrado.");
@@ -203,8 +273,14 @@ internal sealed class DownloadEngine
         }
     }
 
-    private static string ShortError(string detail)
+    internal static string ShortError(string detail)
     {
+        if (detail.Contains("No video formats found", StringComparison.OrdinalIgnoreCase))
+            return "Nenhum vídeo encontrado neste link (o post ou story pode conter apenas imagens).";
+        if (detail.Contains("login required", StringComparison.OrdinalIgnoreCase) ||
+            detail.Contains("logged-in", StringComparison.OrdinalIgnoreCase) ||
+            detail.Contains("You need to log in", StringComparison.OrdinalIgnoreCase))
+            return "Este story ou post exige login na rede social ou não está público.";
         var lines = detail.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var useful = lines.LastOrDefault(l =>
             l.Contains("ERROR", StringComparison.OrdinalIgnoreCase) ||
