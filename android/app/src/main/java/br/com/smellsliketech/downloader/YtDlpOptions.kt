@@ -1,10 +1,21 @@
 package br.com.smellsliketech.downloader
 
 object YtDlpOptions {
-    fun apply(mode: DownloadMode, outputTemplate: String, pluginDir: String? = null,
-              settings: DownloadSettings = DownloadSettings()): List<Pair<String, String?>> {
-        val options = mutableListOf(
-            "--no-playlist" to null,
+    fun apply(
+        mode: DownloadMode,
+        outputTemplate: String,
+        pluginDir: String? = null,
+        settings: DownloadSettings = DownloadSettings(),
+        playlistIndex: Int? = null
+    ): List<Pair<String, String?>> {
+        val options = mutableListOf<Pair<String, String?>>()
+        if (playlistIndex != null && playlistIndex > 0) {
+            options += "--ignore-errors" to null
+            options += "--playlist-items" to playlistIndex.toString()
+        } else {
+            options += "--no-playlist" to null
+        }
+        options += listOf(
             "--newline" to null,
             "--no-mtime" to null,
             "--no-warnings" to null,

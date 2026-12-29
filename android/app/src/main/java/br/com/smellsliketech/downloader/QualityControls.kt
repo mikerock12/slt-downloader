@@ -25,7 +25,7 @@ fun Quality(label: String, choices: Map<Int, String>, selected: Int, enabled: Bo
             Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onBackground)
             IconButton(onClick = more, enabled = enabled,
                 modifier = Modifier.semantics { contentDescription = "Ajustes de $label" }) {
-                Text("•••", color = MaterialTheme.colorScheme.primary)
+                Text("•••", maxLines = 1, softWrap = false, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
             }
         }
         Choice(choices.filterKeys { it in choices.keys.take(3) || it == selected }, selected, enabled, select)

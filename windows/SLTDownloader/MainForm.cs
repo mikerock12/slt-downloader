@@ -240,13 +240,16 @@ internal sealed class MainForm : Form
         catch (Exception ex) { _status.Text = ex.Message; }
     }
 
-    private void ResetQueue(List<string> links)
+    private void ResetQueue(IReadOnlyList<DownloadTarget> targets)
     {
         _lastFile = null;
-        _files = new string?[links.Count];
+        _files = new string?[targets.Count];
         _queue.Items.Clear();
-        _queue.Items.AddRange(links.Select((link, i) => $"{i + 1} · Aguardando · {link}").ToArray());
+        _queue.Items.AddRange(targets.Select((target, i) => $"{i + 1} · Aguardando · {target.QueueText}").ToArray());
     }
+
+    private void ResetQueue(List<string> links) =>
+        ResetQueue(links.Select(l => new DownloadTarget(l)).ToList());
 
     private static void StyleButton(Button button, string text, Color back, Color fore)
     {
@@ -325,6 +328,7 @@ internal sealed class MainForm : Form
             return;
         }
 
+        var fromList = _links != null;
         var links = _links;
         if (links == null)
         {
@@ -347,57 +351,94 @@ internal sealed class MainForm : Form
         SetBusy(true);
         _video.Text = "Cancelar fila";
 
-        if (links.Any(DownloadEngine.IsAudioCollectionUrl))
+        var targets = new List<DownloadTarget>();
+        try
         {
-            _status.Text = "Lendo faixas do álbum/playlist…";
-            var expanded = new List<string>();
-            try
+            foreach (var link in links)
             {
-                foreach (var link in links)
+                cts.Token.ThrowIfCancellationRequested();
+                if (DownloadEngine.IsAudioCollectionUrl(link))
                 {
-                    cts.Token.ThrowIfCancellationRequested();
-                    if (DownloadEngine.IsAudioCollectionUrl(link))
-                    {
-                        var tracks = await engine.ExpandCollectionAsync(link, cts.Token);
-                        if (tracks.Count > 0) expanded.AddRange(tracks);
-                        else expanded.Add(link);
-                    }
-                    else expanded.Add(link);
+                    _status.Text = "Lendo faixas do álbum/playlist…";
+                    var tracks = await engine.ExpandCollectionAsync(link, cts.Token);
+                    if (tracks.Count > 0) targets.AddRange(tracks.Select(t => new DownloadTarget(t)));
+                    else targets.Add(new DownloadTarget(link));
                 }
-                links = expanded;
-            }
-            catch (OperationCanceledException)
-            {
-                _cts = null;
-                _status.Text = "Leitura da coleção cancelada.";
-                ShowFormats();
-                SetBusy(false);
-                return;
-            }
-            catch (Exception ex)
-            {
-                _cts = null;
-                _status.Text = ex.Message;
-                ShowFormats();
-                SetBusy(false);
-                return;
+                else if (MediaCarousel.MayContainMultipleVideos(link))
+                {
+                    _status.Text = "Analisando vídeos do carrossel / story…";
+                    var inspection = await engine.InspectCarouselAsync(link, cts.Token);
+                    if (inspection.IsMultiItem && inspection.Entries.Count == 1)
+                    {
+                        var only = inspection.Entries[0];
+                        targets.Add(new DownloadTarget(link, only.PlaylistIndex, $"{only.Summary} · {only.Title}"));
+                    }
+                    else if (inspection.IsMultiItem && inspection.Entries.Count > 1)
+                    {
+                        IReadOnlyList<CarouselEntry> chosen;
+                        if (!fromList)
+                        {
+                            using var picker = new CarouselPickerDialog(inspection);
+                            if (picker.ShowDialog(this) != DialogResult.OK || picker.SelectedEntries.Count == 0)
+                            {
+                                _cts = null;
+                                _status.Text = "Seleção cancelada.";
+                                ShowFormats();
+                                SetBusy(false);
+                                return;
+                            }
+                            chosen = picker.SelectedEntries;
+                        }
+                        else
+                        {
+                            chosen = inspection.Entries;
+                        }
+                        targets.AddRange(chosen.Select(entry =>
+                            new DownloadTarget(link, entry.PlaylistIndex, $"{entry.Summary} · {entry.Title}")));
+                    }
+                    else
+                    {
+                        targets.Add(new DownloadTarget(link));
+                    }
+                }
+                else
+                {
+                    targets.Add(new DownloadTarget(link));
+                }
             }
         }
+        catch (OperationCanceledException)
+        {
+            _cts = null;
+            _status.Text = "Análise cancelada.";
+            ShowFormats();
+            SetBusy(false);
+            return;
+        }
+        catch (Exception ex)
+        {
+            _cts = null;
+            _status.Text = ex.Message;
+            ShowFormats();
+            SetBusy(false);
+            return;
+        }
 
-        ResetQueue(links);
+        ResetQueue(targets);
         var done = 0;
         int i = 0;
         try
         {
-            for (; i < links.Count; i++)
+            for (; i < targets.Count; i++)
             {
                 cts.Token.ThrowIfCancellationRequested();
+                var target = targets[i];
                 var index = i;
-                var prefix = $"{i + 1}/{links.Count} · ";
+                var prefix = $"{i + 1}/{targets.Count} · ";
                 _progress.Value = 0;
                 _queue.SelectedIndex = i;
                 _status.Text = prefix + "Preparando…";
-                _queue.Items[i] = $"{i + 1} · Baixando · {links[i]}";
+                _queue.Items[i] = $"{i + 1} · Baixando · {target.QueueText}";
                 var progress = new Progress<DownloadProgress>(p =>
                 {
                     if (_cts != cts || i != index || IsDisposed) return;
@@ -406,7 +447,7 @@ internal sealed class MainForm : Form
                 });
                 try
                 {
-                    var path = await engine.DownloadAsync(links[i], mode, progress, cts.Token, settings);
+                    var path = await engine.DownloadAsync(target.Url, mode, progress, cts.Token, settings, target.PlaylistIndex);
                     _files[i] = path;
                     _queue.Items[i] = $"{i + 1} · 100% · {Path.GetFileName(path)}";
                     done++;
@@ -414,16 +455,16 @@ internal sealed class MainForm : Form
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    _queue.Items[i] = $"{i + 1} · Falha · {ex.Message} · {links[i]}";
+                    _queue.Items[i] = $"{i + 1} · Falha · {ex.Message} · {target.QueueText}";
                     _status.Text = ex.Message;
                 }
             }
-            if (links.Count > 1 || done > 0)
-                _status.Text = $"Fila finalizada · {done} concluído(s) · {links.Count - done} falha(s).";
+            if (targets.Count > 1 || done > 0)
+                _status.Text = $"Fila finalizada · {done} concluído(s) · {targets.Count - done} falha(s).";
         }
         catch (OperationCanceledException)
         {
-            for (; i < links.Count; i++) _queue.Items[i] = $"{i + 1} · Cancelado · {links[i]}";
+            for (; i < targets.Count; i++) _queue.Items[i] = $"{i + 1} · Cancelado · {targets[i].QueueText}";
             _status.Text = $"Fila cancelada · {done} concluído(s).";
         }
         finally

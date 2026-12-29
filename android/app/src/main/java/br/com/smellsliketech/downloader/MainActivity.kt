@@ -58,6 +58,13 @@ class MainActivity : ComponentActivity() {
                 }
                 var about by remember { mutableStateOf(false) }
                 if (about) AboutDialog { about = false }
+                pendingCarousel?.let { pending ->
+                    CarouselPickerDialog(
+                        inspection = pending.inspection,
+                        onDismiss = { cancelCarouselSelection() },
+                        onConfirm = { confirmCarouselSelection(it) }
+                    )
+                }
                 val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
                     if (it != null) selectFolder(it)
                 }

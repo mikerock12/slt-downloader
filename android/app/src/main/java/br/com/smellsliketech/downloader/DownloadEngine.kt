@@ -41,8 +41,52 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
             .toList()
     }
 
-    fun download(url: String, mode: DownloadMode, settings: DownloadSettings,
-                 report: (Float, String) -> Unit): PublishedMedia {
+    fun inspectCarousel(url: String): CarouselInspection {
+        val request = YoutubeDLRequest(url)
+        val plugins = PluginInstaller.install(context).absolutePath
+        request.addCommands(
+            listOf(
+                "--ignore-errors",
+                "--dump-single-json",
+                "--no-warnings",
+                "--plugin-dirs", plugins
+            )
+        )
+        check(!cancelled)
+        val captured = StringBuilder()
+        var execError: Exception? = null
+        val output = try {
+            val response = YoutubeDL.getInstance().execute(request, id) { _, _, line ->
+                if (!line.isNullOrBlank()) {
+                    synchronized(captured) { captured.appendLine(line) }
+                }
+            }
+            response.out.ifBlank { synchronized(captured) { captured.toString() } }
+        } catch (error: Exception) {
+            execError = error
+            synchronized(captured) { captured.toString() }
+        }
+        check(!cancelled)
+        val inspection = MediaCarousel.parseDumpJson(output)
+        if (inspection.isMultiItem && inspection.entries.isNotEmpty()) {
+            return inspection
+        }
+        if (inspection.isMultiItem && inspection.entries.isEmpty()) {
+            error(execError?.message ?: "Nenhum vídeo encontrado neste carrossel ou story (apenas imagens).")
+        }
+        if (execError != null && output.isBlank()) {
+            throw execError
+        }
+        return inspection
+    }
+
+    fun download(
+        url: String,
+        mode: DownloadMode,
+        settings: DownloadSettings,
+        playlistIndex: Int? = null,
+        report: (Float, String) -> Unit
+    ): PublishedMedia {
         val dir = File(context.cacheDir, UUID.randomUUID().toString())
         check(dir.mkdir())
         try {
@@ -52,7 +96,7 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
             request.addCommands(listOf("--print-to-file", "before_dl:[%(title)j,%(extractor)j,%(id)j]", metadata.path,
                 "--no-simulate", "--progress"))
             val plugins = PluginInstaller.install(context).absolutePath
-            for ((option, value) in YtDlpOptions.apply(mode, template, plugins, settings)) {
+            for ((option, value) in YtDlpOptions.apply(mode, template, plugins, settings, playlistIndex)) {
                 if (value == null) request.addOption(option) else request.addOption(option, value)
             }
             check(!cancelled)

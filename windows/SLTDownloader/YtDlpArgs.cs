@@ -2,7 +2,13 @@ namespace SLTDownloader;
 
 internal static class YtDlpArgs
 {
-    public static IReadOnlyList<string> Build(DownloadMode mode, string url, string outputDirectory, string ffmpegDirectory, DownloadSettings? settings = null)
+    public static IReadOnlyList<string> Build(
+        DownloadMode mode,
+        string url,
+        string outputDirectory,
+        string ffmpegDirectory,
+        DownloadSettings? settings = null,
+        int? playlistIndex = null)
     {
         settings ??= new();
         // Nome interno curto. O título em JSON mantém espaços, acentos e pontuação.
@@ -10,7 +16,19 @@ internal static class YtDlpArgs
         var output = Path.Combine(folder, "source.%(ext)s");
         var args = new List<string>
         {
-            "--ignore-config", "--no-playlist",
+            "--ignore-config"
+        };
+
+        if (playlistIndex is int idx && idx > 0)
+        {
+            args.AddRange(["--ignore-errors", "--playlist-items", idx.ToString()]);
+        }
+        else
+        {
+            args.Add("--no-playlist");
+        }
+
+        args.AddRange([
             "--encoding", "utf-8",
             "--newline",
             "--no-mtime",
@@ -22,7 +40,7 @@ internal static class YtDlpArgs
             "--ffmpeg-location", ffmpegDirectory,
             "--plugin-dirs", Path.Combine(ffmpegDirectory, "yt-dlp-plugins"),
             "--js-runtimes", "deno:" + Path.Combine(ffmpegDirectory, "deno.exe")
-        };
+        ]);
 
         if (mode == DownloadMode.Video)
         {

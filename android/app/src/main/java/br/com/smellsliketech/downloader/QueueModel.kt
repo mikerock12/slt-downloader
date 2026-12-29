@@ -9,6 +9,12 @@ import kotlinx.coroutines.*
 
 data class QueueRow(val label: String, val media: PublishedMedia? = null)
 
+data class PendingCarousel(
+    val url: String,
+    val mode: DownloadMode,
+    val inspection: CarouselInspection
+)
+
 class QueueModel(private val app: Application) : AndroidViewModel(app) {
     var folder by mutableStateOf(DownloadFolder.load(app))
         private set
@@ -33,6 +39,7 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false)
     var ready by mutableStateOf(false)
     var downloaded by mutableStateOf<PublishedMedia?>(null)
+    var pendingCarousel by mutableStateOf<PendingCarousel?>(null)
     var updateLine by mutableStateOf("Verificando atualização…")
     private var engine: DownloadEngine? = null
     private var started = false
@@ -89,8 +96,24 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun cancelCarouselSelection() {
+        pendingCarousel = null
+        status = "Seleção cancelada."
+    }
+
+    fun confirmCarouselSelection(selected: List<CarouselEntry>) {
+        val pending = pendingCarousel ?: return
+        pendingCarousel = null
+        if (selected.isEmpty() || busy) return
+        val targets = selected.map { entry ->
+            DownloadTarget(pending.url, entry.playlistIndex, "${entry.summary} · ${entry.title}")
+        }
+        runTargets(targets, pending.mode)
+    }
+
     fun start(mode: DownloadMode) {
         if (!ready || busy) return
+        val fromList = links.isNotEmpty()
         val queue = links.ifEmpty {
             val check = UrlGuard.normalize(url)
             if (!check.ok) {
@@ -99,91 +122,123 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
             }
             listOf(check.url)
         }
-        val options = settings
         val worker = DownloadEngine(app, folder)
         engine = worker
         busy = true
         downloaded = null
         rows.clear()
         viewModelScope.launch {
-            var expandedQueue = queue
-            if (queue.any { DownloadEngine.isAudioCollectionUrl(it) }) {
-                status = "Lendo faixas do álbum/playlist…"
-                try {
-                    expandedQueue = withContext(Dispatchers.IO) {
-                        val out = mutableListOf<String>()
-                        for (link in queue) {
-                            ensureActive()
-                            if (worker.cancelled) break
-                            if (DownloadEngine.isAudioCollectionUrl(link)) {
-                                val tracks = worker.expandCollection(link)
-                                if (tracks.isNotEmpty()) out.addAll(tracks) else out.add(link)
+            val targets = mutableListOf<DownloadTarget>()
+            try {
+                for (link in queue) {
+                    ensureActive()
+                    if (worker.cancelled) break
+                    if (DownloadEngine.isAudioCollectionUrl(link)) {
+                        status = "Lendo faixas do álbum/playlist…"
+                        val tracks = withContext(Dispatchers.IO) { worker.expandCollection(link) }
+                        if (tracks.isNotEmpty()) targets.addAll(tracks.map { DownloadTarget(it) })
+                        else targets.add(DownloadTarget(link))
+                    } else if (MediaCarousel.mayContainMultipleVideos(link)) {
+                        status = "Analisando vídeos do carrossel / story…"
+                        val inspection = withContext(Dispatchers.IO) { worker.inspectCarousel(link) }
+                        if (inspection.isMultiItem && inspection.entries.size == 1) {
+                            val only = inspection.entries[0]
+                            targets.add(DownloadTarget(link, only.playlistIndex, "${only.summary} · ${only.title}"))
+                        } else if (inspection.isMultiItem && inspection.entries.size > 1) {
+                            if (!fromList) {
+                                engine = null
+                                active = -1
+                                busy = false
+                                status = "${inspection.entries.size} vídeos encontrados. Escolha quais baixar."
+                                pendingCarousel = PendingCarousel(link, mode, inspection)
+                                return@launch
                             } else {
-                                out.add(link)
+                                targets.addAll(inspection.entries.map { entry ->
+                                    DownloadTarget(link, entry.playlistIndex, "${entry.summary} · ${entry.title}")
+                                })
                             }
+                        } else {
+                            targets.add(DownloadTarget(link))
                         }
-                        out
+                    } else {
+                        targets.add(DownloadTarget(link))
                     }
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    status = if (worker.cancelled) "Leitura da coleção cancelada." else friendlyError(error.message)
-                    engine = null
-                    active = -1
-                    busy = false
-                    return@launch
                 }
-            }
-            if (worker.cancelled) {
-                status = "Leitura da coleção cancelada."
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                status = if (worker.cancelled) "Análise cancelada." else friendlyError(error.message)
                 engine = null
                 active = -1
                 busy = false
                 return@launch
             }
-            rows.addAll(expandedQueue.map { QueueRow("Aguardando · $it") })
-            var done = 0
-            var failed = 0
-            try {
-                for ((i, link) in expandedQueue.withIndex()) {
-                    ensureActive()
-                    if (worker.cancelled) break
-                    active = i
-                    progress = 0f
-                    val prefix = "${i + 1}/${expandedQueue.size} · "
-                    status = prefix + "Preparando…"
-                    rows[i] = QueueRow("Baixando · $link")
-                    try {
-                        val media = withContext(Dispatchers.IO) {
-                            worker.download(link, mode, options) { value, message ->
-                                viewModelScope.launch {
-                                    if (engine === worker && active == i && !worker.cancelled) {
-                                        progress = (value / 100f).coerceIn(0f, 1f)
-                                        status = prefix + message
-                                    }
-                                }
-                            }
-                        }
-                        rows[i] = QueueRow("100% · ${media.name}", media)
-                        downloaded = media
-                        done++
-                        progress = 1f
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        if (worker.cancelled) break
-                        rows[i] = QueueRow("Falha · ${friendlyError(error.message).take(200)} · $link")
-                        failed++
-                    }
-                }
-                if (worker.cancelled) {
-                    for (i in (done + failed) until expandedQueue.size) rows[i] = QueueRow("Cancelado · ${expandedQueue[i]}")
-                }
-                status = (if (worker.cancelled) "Fila cancelada" else "Fila finalizada") +
-                    " · $done concluído(s) · $failed falha(s)"
-            } finally {
+            if (worker.cancelled) {
+                status = "Análise cancelada."
                 engine = null
                 active = -1
                 busy = false
+                return@launch
             }
+            executeQueue(worker, targets, mode)
+        }
+    }
+
+    private fun runTargets(targets: List<DownloadTarget>, mode: DownloadMode) {
+        val worker = DownloadEngine(app, folder)
+        engine = worker
+        busy = true
+        downloaded = null
+        rows.clear()
+        viewModelScope.launch {
+            executeQueue(worker, targets, mode)
+        }
+    }
+
+    private suspend fun executeQueue(worker: DownloadEngine, targets: List<DownloadTarget>, mode: DownloadMode) {
+        val options = settings
+        rows.addAll(targets.map { QueueRow("Aguardando · ${it.queueText}") })
+        var done = 0
+        var failed = 0
+        try {
+            for ((i, target) in targets.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                if (worker.cancelled) break
+                active = i
+                progress = 0f
+                val prefix = "${i + 1}/${targets.size} · "
+                status = prefix + "Preparando…"
+                rows[i] = QueueRow("Baixando · ${target.queueText}")
+                try {
+                    val media = withContext(Dispatchers.IO) {
+                        worker.download(target.url, mode, options, target.playlistIndex) { value, message ->
+                            viewModelScope.launch {
+                                if (engine === worker && active == i && !worker.cancelled) {
+                                    progress = (value / 100f).coerceIn(0f, 1f)
+                                    status = prefix + message
+                                }
+                            }
+                        }
+                    }
+                    rows[i] = QueueRow("100% · ${media.name}", media)
+                    downloaded = media
+                    done++
+                    progress = 1f
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    if (worker.cancelled) break
+                    rows[i] = QueueRow("Falha · ${friendlyError(error.message).take(200)} · ${target.queueText}")
+                    failed++
+                }
+            }
+            if (worker.cancelled) {
+                for (i in (done + failed) until targets.size) rows[i] = QueueRow("Cancelado · ${targets[i].queueText}")
+            }
+            status = (if (worker.cancelled) "Fila cancelada" else "Fila finalizada") +
+                " · $done concluído(s) · $failed falha(s)"
+        } finally {
+            engine = null
+            active = -1
+            busy = false
         }
     }
 
@@ -206,6 +261,14 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun friendlyError(message: String?): String {
         val text = message.orEmpty()
+        if (text.contains("No video formats found", ignoreCase = true)) {
+            return "Nenhum vídeo encontrado neste link (o post ou story pode conter apenas imagens)."
+        }
+        if (text.contains("login required", ignoreCase = true) ||
+            text.contains("logged-in", ignoreCase = true) ||
+            text.contains("You need to log in", ignoreCase = true)) {
+            return "Este story ou post exige login na rede social ou não está público."
+        }
         val line = text.lineSequence().map { it.trim() }.lastOrNull {
             it.startsWith("ERROR") || it.contains("login", ignoreCase = true) || it.contains("not available", ignoreCase = true)
         }
