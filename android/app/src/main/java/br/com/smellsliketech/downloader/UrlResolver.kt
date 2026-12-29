@@ -2,10 +2,11 @@ package br.com.smellsliketech.downloader
 
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 
 object UrlResolver {
     private val shortOrSharePattern = Regex(
-        """^https?://(?:www\.|m\.|mobile\.)?(?:instagram\.com/share/|instagr\.am/|ig\.me/|facebook\.com/share/|fb\.watch/|fb\.me/|vm\.tiktok\.com/|vt\.tiktok\.com/|tiktok\.com/t/|t\.co/|(?:k|s)\.kwai\.com/|kw\.ai/|threads\.(?:net|com)/t/|pin\.it/|redd\.it/)""",
+        """^https?://(?:www\.|m\.|mobile\.)?(?:share\.google/|google\.[a-z.]+/(?:share\.google|url|imgres)\b|goo\.gl/|g\.co/|bit\.ly/|tinyurl\.com/|ow\.ly/|buff\.ly/|is\.gd/|rb\.gy/|shorturl\.at/|l\.instagram\.com/|(?:l|lm)\.facebook\.com/|instagram\.com/share/|instagr\.am/|ig\.me/|facebook\.com/share/|fb\.watch/|fb\.me/|vm\.tiktok\.com/|vt\.tiktok\.com/|tiktok\.com/t/|t\.co/|(?:k|s)\.kwai\.com/|kw\.ai/|threads\.(?:net|com)/t/|pin\.it/|redd\.it/)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -17,55 +18,141 @@ object UrlResolver {
     fun needsResolution(url: String): Boolean =
         url.trim().isNotEmpty() && shortOrSharePattern.containsMatchIn(url.trim())
 
-    fun normalizeCanonical(url: String): String {
+    fun unwrapRedirectWrapper(url: String): String {
         val trimmed = url.trim()
-        val match = instagramCanonicalPattern.find(trimmed)
+        val parsed = try { URL(trimmed) } catch (_: Exception) { return trimmed }
+        val host = parsed.host.lowercase()
+        val path = parsed.path.lowercase()
+        val query = parsed.query.orEmpty()
+
+        if ((host.contains("google.") && path == "/url") ||
+            host == "l.instagram.com" ||
+            host == "l.facebook.com" ||
+            host == "lm.facebook.com"
+        ) {
+            val target = extractQueryParam(query, "q")
+                ?: extractQueryParam(query, "url")
+                ?: extractQueryParam(query, "u")
+            if (!target.isNullOrBlank() &&
+                (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true))
+            ) {
+                return target
+            }
+        }
+
+        if (host.contains("google.") && path == "/imgres") {
+            val img = extractQueryParam(query, "imgurl")
+            if (!img.isNullOrBlank() &&
+                (img.startsWith("http://", ignoreCase = true) || img.startsWith("https://", ignoreCase = true))
+            ) {
+                return img
+            }
+        }
+
+        return trimmed
+    }
+
+    fun isGoogleSearchUrl(url: String): Boolean {
+        val parsed = try { URL(url) } catch (_: Exception) { return false }
+        return parsed.host.contains("google.", ignoreCase = true) &&
+            parsed.path.startsWith("/search", ignoreCase = true)
+    }
+
+    fun normalizeCanonical(url: String): String {
+        val unwrapped = unwrapRedirectWrapper(url)
+        val match = instagramCanonicalPattern.find(unwrapped)
         if (match != null) {
             val kind = match.groupValues[1].lowercase()
             val code = match.groupValues[2]
             return "https://www.instagram.com/$kind/$code/"
         }
-        return trimmed
+        return unwrapped
     }
 
     fun resolve(url: String): String {
-        var current = url.trim()
+        var current = unwrapRedirectWrapper(url)
         if (!needsResolution(current)) return normalizeCanonical(current)
 
         try {
-            repeat(6) {
-                val connection = URL(current).openConnection() as HttpURLConnection
-                try {
-                    connection.instanceFollowRedirects = false
-                    connection.connectTimeout = 10000
-                    connection.readTimeout = 12000
-                    connection.setRequestProperty("User-Agent", "curl/8.7.1")
-                    connection.connect()
-                    val code = connection.responseCode
-                    if (code in 300..399) {
-                        val location = connection.getHeaderField("Location") ?: return normalizeCanonical(current)
-                        val next = if (location.startsWith("http", ignoreCase = true)) {
-                            location
+            repeat(8) {
+                current = unwrapRedirectWrapper(current)
+                if (isGoogleSearchUrl(current)) return current
+                if (instagramCanonicalPattern.containsMatchIn(current)) return normalizeCanonical(current)
+
+                var nextUrl: String? = null
+                var done = false
+                for (attempt in 0..1) {
+                    val connection = URL(current).openConnection() as HttpURLConnection
+                    try {
+                        connection.instanceFollowRedirects = false
+                        connection.connectTimeout = 10000
+                        connection.readTimeout = 12000
+                        val ua = if (current.contains("instagram.com", ignoreCase = true)) {
+                            "curl/8.7.1"
                         } else {
-                            URL(URL(current), location).toString()
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                         }
-                        if (next.contains("/accounts/login", ignoreCase = true)) {
-                            return normalizeCanonical(current)
+                        connection.setRequestProperty("User-Agent", ua)
+                        connection.setRequestProperty("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+                        connection.connect()
+                        val code = connection.responseCode
+                        if (code == 429 && attempt == 0) {
+                            val retryAfter = connection.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(1L, 8L) ?: 2L
+                            Thread.sleep(retryAfter * 1000L)
+                            continue
                         }
-                        current = next
-                        if (instagramCanonicalPattern.containsMatchIn(current)) {
-                            return normalizeCanonical(current)
+                        if (code in 300..399) {
+                            val location = connection.getHeaderField("Location")
+                            if (location != null) {
+                                val resolved = if (location.startsWith("http", ignoreCase = true)) {
+                                    location
+                                } else {
+                                    URL(URL(current), location).toString()
+                                }
+                                if (resolved.contains("/accounts/login", ignoreCase = true) ||
+                                    resolved.contains("/sorry/", ignoreCase = true)
+                                ) {
+                                    done = true
+                                } else {
+                                    nextUrl = unwrapRedirectWrapper(resolved)
+                                }
+                            } else {
+                                done = true
+                            }
+                        } else {
+                            done = true
                         }
-                        return@repeat
+                        break
+                    } finally {
+                        connection.disconnect()
                     }
-                    return normalizeCanonical(current)
-                } finally {
-                    connection.disconnect()
                 }
+
+                if (done || nextUrl == null) return normalizeCanonical(current)
+                current = nextUrl
+                if (isGoogleSearchUrl(current)) return current
+                if (instagramCanonicalPattern.containsMatchIn(current)) return normalizeCanonical(current)
             }
         } catch (_: Exception) {
             // Mantém a URL atual se não for possível resolver previamente.
         }
         return normalizeCanonical(current)
+    }
+
+    internal fun extractQueryParam(query: String, name: String): String? {
+        if (query.isBlank()) return null
+        for (pair in query.trimStart('?').split('&')) {
+            if (pair.isEmpty()) continue
+            val idx = pair.indexOf('=')
+            val key = if (idx >= 0) pair.substring(0, idx) else pair
+            if (!key.equals(name, ignoreCase = true)) continue
+            val raw = if (idx >= 0) pair.substring(idx + 1) else ""
+            return try {
+                URLDecoder.decode(raw, "UTF-8")
+            } catch (_: Exception) {
+                raw
+            }
+        }
+        return null
     }
 }

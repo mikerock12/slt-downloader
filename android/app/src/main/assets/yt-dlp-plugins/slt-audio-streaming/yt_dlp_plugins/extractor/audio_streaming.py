@@ -13,11 +13,15 @@ Licensed under GPL-3.0 as part of SLT Downloader.
 
 from __future__ import annotations
 
+import base64
+import gzip
 import html
 import json
 import re
 import unicodedata
-from urllib.parse import parse_qs, quote, urlparse
+import urllib.error
+import urllib.request
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.utils import ExtractorError, int_or_none
@@ -947,4 +951,201 @@ class SltGenericMusicLinkIE(_SltAudioStreamingBaseIE):
             artists,
             track_id=item_id,
             source_label="streaming de áudio",
+        )
+
+
+def _decode_protobuf_strings(buf: bytes, depth: int = 0) -> list[str]:
+    if depth > 4 or not buf:
+        return []
+    strings: list[str] = []
+    i = 0
+    n = len(buf)
+    while i < n:
+        key = 0
+        shift = 0
+        while i < n:
+            b = buf[i]
+            i += 1
+            key |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+            if shift > 35:
+                return strings
+        wt = key & 7
+        if wt == 0:
+            while i < n:
+                b = buf[i]
+                i += 1
+                if not (b & 0x80):
+                    break
+        elif wt == 1:
+            i += 8
+        elif wt == 5:
+            i += 4
+        elif wt == 2:
+            ln = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                ln |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+                if shift > 35:
+                    return strings
+            if ln < 0 or i + ln > n:
+                break
+            chunk = buf[i:i + ln]
+            i += ln
+            try:
+                txt = chunk.decode("utf-8")
+                if txt and all(ch >= " " or ch in "\n\r\t" for ch in txt):
+                    strings.append(txt)
+                else:
+                    strings.extend(_decode_protobuf_strings(chunk, depth + 1))
+            except UnicodeDecodeError:
+                strings.extend(_decode_protobuf_strings(chunk, depth + 1))
+        else:
+            break
+    return strings
+
+
+def _extract_shmd_metadata(shmd_value: str) -> tuple[str, list[str], str | None]:
+    if not shmd_value:
+        return "", [], None
+    try:
+        padded = shmd_value + "=" * (-len(shmd_value) % 4)
+        raw = gzip.decompress(base64.urlsafe_b64decode(padded))
+    except Exception:
+        return "", [], None
+
+    texts = _decode_protobuf_strings(raw)
+    title = ""
+    artists: list[str] = []
+    direct_url: str | None = None
+
+    for text in texts:
+        cleaned = _clean_text(text)
+        if not cleaned:
+            continue
+        url_m = re.search(r"https?://[^\s\"'<>]+", cleaned)
+        if url_m:
+            cand_url = url_m.group(0)
+            if "gstatic.com" not in cand_url and "google.com" not in cand_url and not direct_url:
+                direct_url = cand_url
+                continue
+        if not title and "://" not in cleaned and len(cleaned) <= 180 and "\n" not in text:
+            title = cleaned
+            continue
+        if "\n" in text:
+            for line in text.splitlines():
+                line_c = _clean_text(line)
+                if not line_c:
+                    continue
+                if " · " in line_c:
+                    parts = [p.strip() for p in line_c.split(" · ") if p.strip()]
+                    if len(parts) >= 2:
+                        if not title:
+                            title = parts[0]
+                        if parts[1] not in artists:
+                            artists.append(parts[1])
+                elif re.match(r"^(?:Vocals|Artist|Artista|By|Por)\s*:\s*(.+)$", line_c, re.IGNORECASE):
+                    val = re.sub(r"^(?:Vocals|Artist|Artista|By|Por)\s*:\s*", "", line_c, flags=re.IGNORECASE).strip()
+                    if val and val not in artists:
+                        artists.append(val)
+    return title, artists, direct_url
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class SltGoogleShareIE(_SltAudioStreamingBaseIE):
+    IE_NAME = "slt:googleshare"
+    _VALID_URL = r"""(?x)
+        https?://(?:www\.)?
+        (?:
+            share\.google/(?P<code1>[^\s/?#]+)
+            |
+            google\.[a-z.]+/share\.google\?[^\s#]*\bq=(?P<code2>[^&#\s]+)
+            |
+            google\.[a-z.]+/search\?[^\s#]*(?:shmd=|ibp=video|docid=)[^\s#]*
+        )
+    """
+
+    def _follow_share_redirects(self, url: str) -> str:
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        current = url
+        for _ in range(6):
+            parsed = urlparse(current)
+            if "google." in (parsed.hostname or "").lower() and parsed.path.lower().startswith("/search"):
+                return current
+            req = urllib.request.Request(
+                current,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+                },
+            )
+            try:
+                with opener.open(req, timeout=12) as resp:
+                    loc = resp.headers.get("Location")
+                    if loc:
+                        current = urljoin(current, loc)
+                        continue
+                    return current
+            except urllib.error.HTTPError as err:
+                if err.code in (301, 302, 303, 307, 308):
+                    loc = err.headers.get("Location")
+                    if loc:
+                        nxt = urljoin(current, loc)
+                        if "/sorry/" in nxt.lower():
+                            return current
+                        current = nxt
+                        continue
+                return current
+            except Exception:
+                return current
+        return current
+
+    def _real_extract(self, url):
+        self.to_screen("Resolvendo link share.google sem sobrecarregar a busca")
+        resolved = self._follow_share_redirects(url)
+        parsed = urlparse(resolved)
+        host = (parsed.hostname or "").lower()
+
+        # If share.google redirected directly to an external media site (YouTube, Instagram, etc.), delegate directly
+        if "google." not in host and host != "share.google":
+            return self.url_result(resolved)
+
+        qs = parse_qs(parsed.query)
+        # Google redirect wrapper: google.com/url?q=<target>
+        if parsed.path.lower() == "/url":
+            target = (qs.get("q") or qs.get("url") or [None])[0]
+            if target and target.startswith("http"):
+                return self.url_result(target)
+
+        shmd = (qs.get("shmd") or [""])[0]
+        query_q = _clean_text((qs.get("q") or [""])[0])
+        title, artists, direct_url = _extract_shmd_metadata(shmd)
+
+        if direct_url:
+            return self.url_result(direct_url)
+
+        if not title and query_q:
+            title = query_q
+        if not title:
+            raise ExtractorError(
+                "Não foi possível extrair o vídeo de destino deste link share.google. Abra o link no navegador e copie a URL direta.",
+                expected=True,
+            )
+
+        return self._resolve_track(
+            title,
+            artists,
+            track_id=(qs.get("docid") or ["googleshare"])[0],
+            source_label="share.google",
         )

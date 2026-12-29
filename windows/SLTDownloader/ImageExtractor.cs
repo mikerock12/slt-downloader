@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -76,6 +78,14 @@ internal static class ImageExtractor
             var entries = await TryExtractRedditAsync(resolved, http, cancellationToken).ConfigureAwait(false);
             if (entries.Count > 0)
                 return SingleOrMulti(entries, entries[0].Title, resolved);
+        }
+
+        if (UrlResolver.IsGoogleSearchUrl(resolved))
+        {
+            var googleEntries = ParseGoogleShareSearchUrl(resolved);
+            if (googleEntries.Count > 0)
+                return SingleOrMulti(googleEntries, googleEntries[0].Title, resolved);
+            return new(true, null, 0, 0, [], resolved, IsImageCollection: true);
         }
 
         // Check direct Content-Type: image/* or OpenGraph image from public HTML
@@ -248,6 +258,53 @@ internal static class ImageExtractor
                     IsImage: true, DirectMediaUrl: url, KindBadge: "Foto"));
             }
             return list;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    internal static IReadOnlyList<CarouselEntry> ParseGoogleShareSearchUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return [];
+
+        var imgUrl = UrlResolver.ExtractQueryParam(uri.Query, "imgurl");
+        var queryTitle = UrlResolver.ExtractQueryParam(uri.Query, "q") ?? "Imagem";
+        if (!string.IsNullOrWhiteSpace(imgUrl) &&
+            (imgUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+             imgUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+        {
+            return [new CarouselEntry(1, "1", queryTitle, imgUrl, null, null, null, 1, IsImage: true, DirectMediaUrl: imgUrl, KindBadge: "Imagem")];
+        }
+
+        var shmd = UrlResolver.ExtractQueryParam(uri.Query, "shmd");
+        if (string.IsNullOrWhiteSpace(shmd))
+            return [];
+
+        try
+        {
+            var b64 = shmd.Replace('-', '+').Replace('_', '/');
+            var pad = (4 - b64.Length % 4) % 4;
+            b64 += new string('=', pad);
+            using var ms = new MemoryStream(Convert.FromBase64String(b64));
+            using var gz = new GZipStream(ms, CompressionMode.Decompress);
+            using var outMs = new MemoryStream();
+            gz.CopyTo(outMs);
+            var text = Encoding.UTF8.GetString(outMs.ToArray());
+
+            var urlMatches = Regex.Matches(text, @"https?://[^\x00-\x1F\s""'<>]+");
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var results = new List<CarouselEntry>();
+            foreach (Match m in urlMatches)
+            {
+                var found = m.Value.TrimEnd('*', '.', ',', ';');
+                if (!seen.Add(found)) continue;
+                results.Add(new CarouselEntry(results.Count + 1, (results.Count + 1).ToString(), queryTitle, found, null, null, null, 0,
+                    IsImage: true, DirectMediaUrl: found, KindBadge: "Imagem"));
+            }
+            return results.Select(e => e with { TotalSlides = results.Count }).ToList();
         }
         catch
         {

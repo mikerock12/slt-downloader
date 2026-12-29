@@ -1,6 +1,6 @@
 # SLT Downloader
 
-Versão 1.5.0 · Windows e Android · Smells Like Tech
+Versão 1.6.0 · Windows e Android · Smells Like Tech
 
 ## Títulos, pastas e atualização
 
@@ -14,7 +14,7 @@ Em **Sobre**, toque em **Verificar atualizações** para consultar a última ver
 
 1. Cole o link ou escolha **Importar .txt**. Salve o TXT em UTF-8, com um link HTTP ou HTTPS por linha. Linhas em branco e comentários iniciados por # são ignorados. A ordem e as repetições são mantidas.
 2. Escolha a qualidade. Em **•••**, ajuste o formato e os parâmetros. Para nivelar a lista, marque **Normalizar o áudio da lista** antes de baixar o áudio.
-3. Escolha o botão de vídeo, áudio ou imagem. Links curtos e `/share/<código>` (Instagram, Facebook, TikTok, X, Kwai, Threads) são convertidos automaticamente para o link canônico antes da análise. Se o link for um carrossel, galeria ou story com vários vídeos ou imagens, o app exibe uma prévia com miniaturas para escolher quais baixar. O app processa um link por vez e mostra a posição, a porcentagem e o tempo restante da etapa quando há dados suficientes. A conversão tem seu próprio progresso.
+3. Escolha o botão de vídeo, áudio ou imagem. Links curtos, `share.google` e `/share/<código>` (Instagram, Facebook, TikTok, X, Kwai, Threads, Google) são convertidos automaticamente para o link de destino antes da análise, evitando erros `HTTP 429` da busca do Google. Em falhas transitórias (`429`, `503`, timeout), o app aplica backoff e nova tentativa automática. Se o link for um carrossel, galeria ou story com vários vídeos ou imagens, o app exibe uma prévia com miniaturas para escolher quais baixar. O app processa um link por vez e mostra a posição, a porcentagem e o tempo restante da etapa quando há dados suficientes. A conversão tem seu próprio progresso.
 4. Se um link falhar, a fila continua. Selecione um item concluído para abrir ou compartilhar. Cancelar a fila preserva os arquivos já finalizados. No Android, mantenha o app aberto até o fim.
 
 | Qualidade | Vídeo MP4 | Áudio MP3 estéreo | Imagem JPG |
@@ -49,10 +49,10 @@ Use somente com conteúdo que você tem direito de baixar para backups pessoais.
 
 Ao abrir, o app verifica e atualiza todos os plugins em segundo plano (yt-dlp, FFmpeg, Deno no Windows e plugins extratores), mostra a porcentagem e o tempo estimado, e libera o uso com um ✓ quando termina.
 
-Os arquivos oficiais ficam na [release v1.5.0](https://github.com/mikerock12/slt-downloader/releases/tag/v1.5.0):
+Os arquivos oficiais ficam na [release v1.6.0](https://github.com/mikerock12/slt-downloader/releases/tag/v1.6.0):
 
-- `SLT-Downloader-Windows-1.5.0.exe`
-- `SLT-Downloader-Android-1.5.0.apk`
+- `SLT-Downloader-Windows-1.6.0.exe`
+- `SLT-Downloader-Android-1.6.0.apk`
 - `SHA256SUMS.txt`
 
 O executável Windows não tem assinatura digital comercial. O APK é instalado fora da Play Store.
@@ -77,7 +77,7 @@ cd android
 
 O workflow de release testa os dois apps e prepara um rascunho com o executável Windows. O APK do runner usa uma chave temporária e serve somente para validação. Na máquina com a chave de lançamento, use PowerShell 7.3 ou posterior e execute o comando abaixo no commit da tag. O script recompila o Android, confere o certificado e os hashes e publica o rascunho.
 
-    ./scripts/finish-release.ps1 -Version 1.5.0
+    ./scripts/finish-release.ps1 -Version 1.6.0
 
 Use a mesma chave nas versões seguintes. O APK da 1.2.0 tem uma assinatura diferente dos APKs antigos do CI e pode exigir reinstalação.
 

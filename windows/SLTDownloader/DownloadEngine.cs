@@ -160,14 +160,29 @@ internal sealed class DownloadEngine
         try
         {
             progress?.Report(new(10, "Baixando imagem…"));
-            using var req = new HttpRequestMessage(HttpMethod.Get, sourceUrl);
-            req.Headers.TryAddWithoutValidation("User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            using var resp = await ImageHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
-            resp.EnsureSuccessStatusCode();
+            HttpResponseMessage? resp = null;
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, sourceUrl);
+                req.Headers.TryAddWithoutValidation("User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                resp = await ImageHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                    .ConfigureAwait(false);
+                if (((int)resp.StatusCode is 429 or 502 or 503 or 504) && attempt == 0)
+                {
+                    var delay = resp.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(3);
+                    if (delay > TimeSpan.FromSeconds(10)) delay = TimeSpan.FromSeconds(10);
+                    resp.Dispose();
+                    progress?.Report(new(10, "Servidor ocupado — tentando novamente…"));
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                break;
+            }
+            using var finalResp = resp!;
+            finalResp.EnsureSuccessStatusCode();
             var rawPath = Path.Combine(dir.FullName, "source.img");
-            await using (var input = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+            await using (var input = await finalResp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
             await using (var output = File.Create(rawPath))
             {
                 await input.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
@@ -276,7 +291,16 @@ internal sealed class DownloadEngine
         try
         {
             var args = YtDlpArgs.Build(mode, url, dir.FullName, _plugins.RootDirectory, settings, playlistIndex);
-            await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+            try
+            {
+                await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+            }
+            catch (InvalidOperationException ex) when (IsTransientError(ex.Message))
+            {
+                progress?.Report(new(0, "Servidor ocupado — tentando novamente…"));
+                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+                await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+            }
             var file = dir.GetFiles().SingleOrDefault(f => MediaFiles.IsMedia(f.Name))?.FullName
                 ?? throw new InvalidOperationException("O arquivo baixado não foi encontrado.");
             var metadata = await File.ReadAllTextAsync(Path.Combine(dir.FullName, "title.json"), cancellationToken);
@@ -367,8 +391,22 @@ internal sealed class DownloadEngine
         }
     }
 
+    internal static bool IsTransientError(string detail) =>
+        detail.Contains("429", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("Too Many Requests", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("limitou temporariamente", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("Connection reset", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("HTTP Error 502", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("HTTP Error 503", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("HTTP Error 504", StringComparison.OrdinalIgnoreCase) ||
+        detail.Contains("Temporary failure", StringComparison.OrdinalIgnoreCase);
+
     internal static string ShortError(string detail)
     {
+        if (detail.Contains("429", StringComparison.OrdinalIgnoreCase) ||
+            detail.Contains("Too Many Requests", StringComparison.OrdinalIgnoreCase))
+            return "O site limitou temporariamente as requisições (429). Aguarde alguns instantes e tente novamente, ou cole o link direto da mídia.";
         if (detail.Contains("No video formats found", StringComparison.OrdinalIgnoreCase))
             return "Nenhum vídeo encontrado neste link (o post ou story pode conter apenas imagens).";
         if (detail.Contains("login required", StringComparison.OrdinalIgnoreCase) ||

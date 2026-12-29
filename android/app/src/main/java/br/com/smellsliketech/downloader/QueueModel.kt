@@ -311,6 +311,9 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun friendlyError(message: String?): String {
         val text = message.orEmpty()
+        if (text.contains("429", ignoreCase = true) || text.contains("Too Many Requests", ignoreCase = true)) {
+            return "O site limitou temporariamente as requisições (429). Aguarde alguns instantes e tente novamente, ou cole o link direto da mídia."
+        }
         if (text.contains("No video formats found", ignoreCase = true)) {
             return "Nenhum vídeo encontrado neste link (o post ou story pode conter apenas imagens)."
         }

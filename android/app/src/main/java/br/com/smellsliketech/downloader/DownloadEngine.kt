@@ -84,23 +84,35 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
         try {
             report(15f, "Baixando imagem…")
             check(!cancelled)
-            val connection = URL(sourceUrl).openConnection() as HttpURLConnection
-            val bytes = try {
-                connection.connectTimeout = 15000
-                connection.readTimeout = 25000
-                connection.instanceFollowRedirects = true
-                connection.setRequestProperty(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                )
-                check(connection.responseCode in 200..299) { "Falha ao baixar imagem (${connection.responseCode})." }
-                connection.inputStream.use { it.readBytes() }
-            } finally {
-                connection.disconnect()
+            var bytes: ByteArray? = null
+            for (attempt in 0..1) {
+                val connection = URL(sourceUrl).openConnection() as HttpURLConnection
+                try {
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 25000
+                    connection.instanceFollowRedirects = true
+                    connection.setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    )
+                    val code = connection.responseCode
+                    if ((code == 429 || code == 502 || code == 503 || code == 504) && attempt == 0) {
+                        val waitSec = connection.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L) ?: 3L
+                        report(15f, "Servidor ocupado — tentando novamente…")
+                        Thread.sleep(waitSec * 1000L)
+                        continue
+                    }
+                    check(code in 200..299) { "Falha ao baixar imagem ($code)." }
+                    bytes = connection.inputStream.use { it.readBytes() }
+                    break
+                } finally {
+                    connection.disconnect()
+                }
             }
+            val imageBytes = bytes ?: error("Não foi possível baixar a imagem.")
             check(!cancelled)
             report(60f, "Processando imagem…")
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
                 ?: error("Não foi possível decodificar a imagem baixada.")
             val processed = try {
                 val maxSide = settings.imageResolution
@@ -212,12 +224,29 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
                 if (value == null) request.addOption(option) else request.addOption(option, value)
             }
             check(!cancelled)
-            YoutubeDL.getInstance().execute(request, id) { progress, eta, line ->
-                if (progress >= 0f) {
-                    val remaining = etaPattern.find(line.orEmpty())?.groupValues?.get(1)
-                        ?: if (eta > 0) "$eta s" else "em cálculo"
-                    report(progress, "${progress.toInt()}% · tempo restante $remaining")
-                } else if (line.orEmpty().startsWith("[Merger]")) report(100f, "Finalizando vídeo…")
+            try {
+                YoutubeDL.getInstance().execute(request, id) { progress, eta, line ->
+                    if (progress >= 0f) {
+                        val remaining = etaPattern.find(line.orEmpty())?.groupValues?.get(1)
+                            ?: if (eta > 0) "$eta s" else "em cálculo"
+                        report(progress, "${progress.toInt()}% · tempo restante $remaining")
+                    } else if (line.orEmpty().startsWith("[Merger]")) report(100f, "Finalizando vídeo…")
+                }
+            } catch (firstError: Exception) {
+                if (!cancelled && isTransientError(firstError.message.orEmpty())) {
+                    report(0f, "Servidor ocupado — tentando novamente…")
+                    Thread.sleep(3000L)
+                    check(!cancelled)
+                    YoutubeDL.getInstance().execute(request, id) { progress, eta, line ->
+                        if (progress >= 0f) {
+                            val remaining = etaPattern.find(line.orEmpty())?.groupValues?.get(1)
+                                ?: if (eta > 0) "$eta s" else "em cálculo"
+                            report(progress, "${progress.toInt()}% · tempo restante $remaining")
+                        } else if (line.orEmpty().startsWith("[Merger]")) report(100f, "Finalizando vídeo…")
+                    }
+                } else {
+                    throw firstError
+                }
             }
             check(!cancelled)
             val source = dir.listFiles()?.singleOrNull { MediaFiles.isMedia(it) }
@@ -291,5 +320,15 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
 
         fun isAudioCollectionUrl(url: String): Boolean =
             url.trim().isNotEmpty() && audioCollectionPattern.containsMatchIn(url.trim())
+
+        fun isTransientError(detail: String): Boolean =
+            detail.contains("429", ignoreCase = true) ||
+                detail.contains("Too Many Requests", ignoreCase = true) ||
+                detail.contains("timed out", ignoreCase = true) ||
+                detail.contains("Connection reset", ignoreCase = true) ||
+                detail.contains("HTTP Error 502", ignoreCase = true) ||
+                detail.contains("HTTP Error 503", ignoreCase = true) ||
+                detail.contains("HTTP Error 504", ignoreCase = true) ||
+                detail.contains("Temporary failure", ignoreCase = true)
     }
 }

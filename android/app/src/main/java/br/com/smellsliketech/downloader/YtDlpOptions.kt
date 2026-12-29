@@ -18,6 +18,11 @@ object YtDlpOptions {
         options += listOf(
             "--newline" to null,
             "--no-mtime" to null,
+            "--retries" to "5",
+            "--fragment-retries" to "5",
+            "--extractor-retries" to "3",
+            "--retry-sleep" to "http:exp=2:20",
+            "--socket-timeout" to "25",
             "--no-warnings" to null,
             "-o" to outputTemplate
         )
