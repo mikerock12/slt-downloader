@@ -6,9 +6,13 @@ object YtDlpOptions {
         outputTemplate: String,
         pluginDir: String? = null,
         settings: DownloadSettings = DownloadSettings(),
-        playlistIndex: Int? = null
+        playlistIndex: Int? = null,
+        cookieFilePath: String? = null
     ): List<Pair<String, String?>> {
         val options = mutableListOf<Pair<String, String?>>()
+        if (!cookieFilePath.isNullOrBlank()) {
+            options += "--cookies" to cookieFilePath
+        }
         if (playlistIndex != null && playlistIndex > 0) {
             options += "--ignore-errors" to null
             options += "--playlist-items" to playlistIndex.toString()

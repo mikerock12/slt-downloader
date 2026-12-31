@@ -65,7 +65,7 @@ internal static class MediaCarousel
         @"threads\.(?:net|com)/|" +
         @"(?:x|twitter)\.com/[^/?#]+/status/|" +
         @"t\.co/|" +
-        @"facebook\.com/(?:stories|posts|share|reel|watch)/|" +
+        @"(?:web\.)?facebook\.com/(?:stories|posts|share|reel|watch|photo|story\.php|permalink\.php)|" +
         @"fb\.watch/|" +
         @"snapchat\.com/(?:stories|spotlight|add)/|" +
         @"bsky\.app/profile/[^/?#]+/post/|" +

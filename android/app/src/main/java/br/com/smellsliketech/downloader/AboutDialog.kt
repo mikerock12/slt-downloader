@@ -35,7 +35,7 @@ fun AboutDialog(close: () -> Unit) {
                 Text("Versão ${BuildConfig.VERSION_NAME} · Android · build ${BuildConfig.VERSION_CODE}")
                 Text("Smells Like Tech · GPL-3.0")
                 Spacer(Modifier.height(12.dp))
-                Text("Downloads de vídeo e áudio com yt-dlp, FFmpeg e plugins extratores. O yt-dlp e todos os plugins são atualizados na abertura. O botão abaixo verifica a versão do aplicativo.")
+                Text("Downloads de vídeo, áudio e imagens com yt-dlp, gallery-dl, FFmpeg e plugins extratores. Todos os plugins são atualizados na abertura. Use Contas para baixar backups da sua própria rede.")
                 Spacer(Modifier.height(12.dp))
                 Button(enabled = !checking, onClick = {
                     checking = true

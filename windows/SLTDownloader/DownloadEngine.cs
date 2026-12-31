@@ -12,13 +12,14 @@ internal sealed class DownloadEngine
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly PluginManager _plugins;
-
     private readonly string _directory;
+    private readonly CookieStore? _cookies;
 
-    public DownloadEngine(PluginManager plugins, string? directory = null)
+    public DownloadEngine(PluginManager plugins, string? directory = null, CookieStore? cookies = null)
     {
         _plugins = plugins;
         _directory = directory ?? DefaultOutputDirectory;
+        _cookies = cookies;
     }
 
     public static string DefaultOutputDirectory =>
@@ -41,9 +42,10 @@ internal sealed class DownloadEngine
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        string[] args =
-        [
-            "--ignore-config",
+        var args = new List<string> { "--ignore-config" };
+        if (_cookies is not null)
+            args.AddRange(_cookies.BuildYtDlpAuthArgs());
+        args.AddRange([
             "--flat-playlist",
             "--encoding", "utf-8",
             "--no-warnings",
@@ -51,7 +53,7 @@ internal sealed class DownloadEngine
             "--plugin-dirs", _plugins.ExtractorPluginDirectory,
             "--print", "%(url)s",
             url
-        ];
+        ]);
         foreach (var arg in args)
             start.ArgumentList.Add(arg);
 
@@ -98,7 +100,55 @@ internal sealed class DownloadEngine
             .ToList();
     }
 
-    private static readonly HttpClient ImageHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private static readonly HttpClient ImageHttp = new() { Timeout = TimeSpan.FromSeconds(45) };
+
+    public async Task<string> DumpGalleryDlJsonAsync(string url, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_plugins.GalleryDlReady)
+            return "";
+
+        var start = new ProcessStartInfo
+        {
+            FileName = _plugins.GalleryDlPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        var args = new List<string>
+        {
+            "--no-download",
+            "--dump-json",
+            "--range", "1-50",
+            "--retries", "3"
+        };
+        if (_cookies is not null)
+            args.AddRange(_cookies.BuildGalleryDlAuthArgs());
+        args.Add(url);
+        foreach (var arg in args)
+            start.ArgumentList.Add(arg);
+
+        using var process = new Process { StartInfo = start };
+        var stdout = new StringBuilder();
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) stdout.AppendLine(e.Data); };
+        if (!process.Start())
+            return "";
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        await using (cancellationToken.Register(() =>
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+        }))
+        {
+            await process.WaitForExitAsync().ConfigureAwait(false);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return stdout.ToString();
+    }
 
     public async Task<string> DumpSingleJsonAsync(string url, CancellationToken cancellationToken)
     {
@@ -114,9 +164,10 @@ internal sealed class DownloadEngine
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        string[] args =
-        [
-            "--ignore-config",
+        var args = new List<string> { "--ignore-config" };
+        if (_cookies is not null)
+            args.AddRange(_cookies.BuildYtDlpAuthArgs());
+        args.AddRange([
             "--ignore-errors",
             "--dump-single-json",
             "--encoding", "utf-8",
@@ -125,7 +176,7 @@ internal sealed class DownloadEngine
             "--plugin-dirs", _plugins.ExtractorPluginDirectory,
             "--js-runtimes", "deno:" + _plugins.DenoPath,
             url
-        ];
+        ]);
         foreach (var arg in args)
             start.ArgumentList.Add(arg);
 
@@ -166,6 +217,7 @@ internal sealed class DownloadEngine
                 using var req = new HttpRequestMessage(HttpMethod.Get, sourceUrl);
                 req.Headers.TryAddWithoutValidation("User-Agent",
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                AttachCookies(req, sourceUrl);
                 resp = await ImageHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                     .ConfigureAwait(false);
                 if (((int)resp.StatusCode is 429 or 502 or 503 or 504) && attempt == 0)
@@ -221,9 +273,10 @@ internal sealed class DownloadEngine
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        string[] args =
-        [
-            "--ignore-config",
+        var args = new List<string> { "--ignore-config" };
+        if (_cookies is not null)
+            args.AddRange(_cookies.BuildYtDlpAuthArgs());
+        args.AddRange([
             "--ignore-errors",
             "--dump-single-json",
             "--encoding", "utf-8",
@@ -232,7 +285,7 @@ internal sealed class DownloadEngine
             "--plugin-dirs", _plugins.ExtractorPluginDirectory,
             "--js-runtimes", "deno:" + _plugins.DenoPath,
             url
-        ];
+        ]);
         foreach (var arg in args)
             start.ArgumentList.Add(arg);
 
@@ -266,6 +319,22 @@ internal sealed class DownloadEngine
 
         cancellationToken.ThrowIfCancellationRequested();
         var inspection = MediaCarousel.ParseDumpJson(stdout.ToString());
+        if (inspection.Entries.Count == 0 && _plugins.GalleryDlReady)
+        {
+            var gdlJson = await DumpGalleryDlJsonAsync(url, cancellationToken).ConfigureAwait(false);
+            var gdlResult = GalleryDlParser.ParseDumpJson(gdlJson);
+            var gdlVideos = GalleryDlParser.FilterByMode(gdlResult, DownloadMode.Video);
+            if (gdlVideos.Count > 0)
+            {
+                return new CarouselInspection(
+                    IsMultiItem: true,
+                    CollectionTitle: gdlVideos[0].Title,
+                    TotalEntries: gdlVideos.Count,
+                    SkippedNonVideoCount: 0,
+                    Entries: gdlVideos,
+                    CanonicalUrl: url);
+            }
+        }
         if (inspection.IsMultiItem && inspection.Entries.Count == 0)
         {
             var err = stderr.ToString().Trim();
@@ -282,7 +351,9 @@ internal sealed class DownloadEngine
         IProgress<DownloadProgress>? progress,
         CancellationToken cancellationToken,
         DownloadSettings? options = null,
-        int? playlistIndex = null)
+        int? playlistIndex = null,
+        string? directMediaUrl = null,
+        string? suggestedTitle = null)
     {
         var settings = options ?? new();
         Directory.CreateDirectory(_directory);
@@ -290,16 +361,41 @@ internal sealed class DownloadEngine
         var dir = Directory.CreateDirectory(Path.Combine(_directory, ".slt-" + Guid.NewGuid().ToString("N")[..10]));
         try
         {
-            var args = YtDlpArgs.Build(mode, url, dir.FullName, _plugins.RootDirectory, settings, playlistIndex);
+            if (!string.IsNullOrWhiteSpace(directMediaUrl))
+            {
+                return await DownloadDirectMediaAsync(directMediaUrl, suggestedTitle ?? "media", mode, settings, dir, progress, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var args = YtDlpArgs.Build(mode, url, dir.FullName, _plugins.RootDirectory, settings, playlistIndex, _cookies);
             try
             {
-                await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+                try
+                {
+                    await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+                }
+                catch (InvalidOperationException ex) when (IsTransientError(ex.Message))
+                {
+                    progress?.Report(new(0, "Servidor ocupado — tentando novamente…"));
+                    await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+                    await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+                }
             }
-            catch (InvalidOperationException ex) when (IsTransientError(ex.Message))
+            catch (InvalidOperationException) when (_plugins.GalleryDlReady && !cancellationToken.IsCancellationRequested)
             {
-                progress?.Report(new(0, "Servidor ocupado — tentando novamente…"));
-                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
-                await RunAsync(_plugins.YtDlpPath, args, dir.FullName, progress, cancellationToken);
+                progress?.Report(new(5, "Tentando extrator alternativo (gallery-dl)…"));
+                var gdlJson = await DumpGalleryDlJsonAsync(url, cancellationToken).ConfigureAwait(false);
+                var gdlResult = GalleryDlParser.ParseDumpJson(gdlJson);
+                var gdlMedia = GalleryDlParser.FilterByMode(gdlResult, mode);
+                var picked = playlistIndex is int idx && idx >= 1 && idx <= gdlMedia.Count
+                    ? gdlMedia[idx - 1]
+                    : gdlMedia.FirstOrDefault();
+                if (picked?.DirectMediaUrl is { Length: > 0 } fallbackUrl)
+                {
+                    return await DownloadDirectMediaAsync(fallbackUrl, picked.Title, mode, settings, dir, progress, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                throw;
             }
             var file = dir.GetFiles().SingleOrDefault(f => MediaFiles.IsMedia(f.Name))?.FullName
                 ?? throw new InvalidOperationException("O arquivo baixado não foi encontrado.");
@@ -324,6 +420,78 @@ internal sealed class DownloadEngine
         {
             try { dir.Delete(recursive: true); } catch (IOException) { }
         }
+    }
+
+    private async Task<string> DownloadDirectMediaAsync(
+        string mediaUrl,
+        string suggestedTitle,
+        DownloadMode mode,
+        DownloadSettings settings,
+        DirectoryInfo dir,
+        IProgress<DownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        progress?.Report(new(10, "Baixando mídia…"));
+        HttpResponseMessage? resp = null;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, mediaUrl);
+            req.Headers.TryAddWithoutValidation("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            AttachCookies(req, mediaUrl);
+            resp = await ImageHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+            if (((int)resp.StatusCode is 429 or 502 or 503 or 504) && attempt == 0)
+            {
+                var delay = resp.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(3);
+                if (delay > TimeSpan.FromSeconds(10)) delay = TimeSpan.FromSeconds(10);
+                resp.Dispose();
+                progress?.Report(new(10, "Servidor ocupado — tentando novamente…"));
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+            break;
+        }
+        using var finalResp = resp!;
+        finalResp.EnsureSuccessStatusCode();
+        var rawExt = Path.GetExtension(new Uri(mediaUrl).AbsolutePath).TrimStart('.');
+        if (string.IsNullOrWhiteSpace(rawExt) || rawExt.Length > 5)
+            rawExt = mode == DownloadMode.Audio ? "m4a" : "mp4";
+        var rawPath = Path.Combine(dir.FullName, "source." + rawExt);
+        await using (var input = await finalResp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
+        await using (var output = File.Create(rawPath))
+        {
+            await input.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+        }
+
+        var format = mode == DownloadMode.Audio ? settings.AudioFormat : settings.VideoFormat;
+        var file = rawPath;
+        if (mode == DownloadMode.Audio || settings.Resolution > 0 || !rawExt.Equals(format, StringComparison.OrdinalIgnoreCase))
+        {
+            var converted = Path.Combine(dir.FullName, "result." + format);
+            var stage = mode == DownloadMode.Audio && settings.Normalize ? "Normalizando áudio" : "Convertendo";
+            progress?.Report(new(60, stage + "…"));
+            string[] convert = mode == DownloadMode.Video && settings.Resolution == 0
+                ? ["-nostdin", "-y", "-i", rawPath, "-c", "copy", converted]
+                : ["-nostdin", "-y", "-i", rawPath, .. settings.ConvertArgs(mode), "-progress", "pipe:1", converted];
+            await RunAsync(_plugins.FfmpegPath, convert, dir.FullName, progress, cancellationToken, stage)
+                .ConfigureAwait(false);
+            file = converted;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var title = SiteTitle.Original(suggestedTitle, "gallery-dl", "1");
+        progress?.Report(new(100, "Salvando arquivo…"));
+        return SiteTitle.Save(file, _directory, title, format);
+    }
+
+    private void AttachCookies(HttpRequestMessage req, string url)
+    {
+        if (_cookies is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return;
+        var header = _cookies.BuildCookieHeaderForUri(uri);
+        if (!string.IsNullOrWhiteSpace(header))
+            req.Headers.TryAddWithoutValidation("Cookie", header);
     }
 
     private static async Task RunAsync(string executable, IEnumerable<string> args, string directory,
@@ -411,8 +579,10 @@ internal sealed class DownloadEngine
             return "Nenhum vídeo encontrado neste link (o post ou story pode conter apenas imagens).";
         if (detail.Contains("login required", StringComparison.OrdinalIgnoreCase) ||
             detail.Contains("logged-in", StringComparison.OrdinalIgnoreCase) ||
-            detail.Contains("You need to log in", StringComparison.OrdinalIgnoreCase))
-            return "Este story ou post exige login na rede social ou não está público.";
+            detail.Contains("You need to log in", StringComparison.OrdinalIgnoreCase) ||
+            detail.Contains("empty media response", StringComparison.OrdinalIgnoreCase) ||
+            detail.Contains("401 Unauthorized", StringComparison.OrdinalIgnoreCase))
+            return "Este post, story ou perfil exige login na rede social. Clique em Contas para conectar sua conta e tente novamente.";
         var lines = detail.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var useful = lines.LastOrDefault(l =>
             l.Contains("ERROR", StringComparison.OrdinalIgnoreCase) ||

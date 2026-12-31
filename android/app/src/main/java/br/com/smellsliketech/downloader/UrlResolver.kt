@@ -6,7 +6,7 @@ import java.net.URLDecoder
 
 object UrlResolver {
     private val shortOrSharePattern = Regex(
-        """^https?://(?:www\.|m\.|mobile\.)?(?:share\.google/|google\.[a-z.]+/(?:share\.google|url|imgres)\b|goo\.gl/|g\.co/|bit\.ly/|tinyurl\.com/|ow\.ly/|buff\.ly/|is\.gd/|rb\.gy/|shorturl\.at/|l\.instagram\.com/|(?:l|lm)\.facebook\.com/|instagram\.com/share/|instagr\.am/|ig\.me/|facebook\.com/share/|fb\.watch/|fb\.me/|vm\.tiktok\.com/|vt\.tiktok\.com/|tiktok\.com/t/|t\.co/|(?:k|s)\.kwai\.com/|kw\.ai/|threads\.(?:net|com)/t/|pin\.it/|redd\.it/)""",
+        """^https?://(?:www\.|m\.|mobile\.)?(?:share\.google/|google\.[a-z.]+/(?:share\.google|url|imgres)\b|goo\.gl/|g\.co/|bit\.ly/|tinyurl\.com/|ow\.ly/|buff\.ly/|is\.gd/|rb\.gy/|shorturl\.at/|l\.instagram\.com/|(?:l|lm)\.facebook\.com/|instagram\.com/share/|instagr\.am/|ig\.me/|(?:web\.)?facebook\.com/share/|fb\.com/share/|fb\.watch/|fb\.me/|vm\.tiktok\.com/|vt\.tiktok\.com/|tiktok\.com/t/|t\.co/|(?:k|s)\.kwai\.com/|kw\.ai/|threads\.(?:net|com)/t/|pin\.it/|redd\.it/)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -69,7 +69,7 @@ object UrlResolver {
         return unwrapped
     }
 
-    fun resolve(url: String): String {
+    fun resolve(url: String, cookieHeaderProvider: ((String) -> String?)? = null): String {
         var current = unwrapRedirectWrapper(url)
         if (!needsResolution(current)) return normalizeCanonical(current)
 
@@ -94,6 +94,10 @@ object UrlResolver {
                         }
                         connection.setRequestProperty("User-Agent", ua)
                         connection.setRequestProperty("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+                        val cookieHeader = cookieHeaderProvider?.invoke(current)
+                        if (!cookieHeader.isNullOrBlank()) {
+                            connection.setRequestProperty("Cookie", cookieHeader)
+                        }
                         connection.connect()
                         val code = connection.responseCode
                         if (code == 429 && attempt == 0) {

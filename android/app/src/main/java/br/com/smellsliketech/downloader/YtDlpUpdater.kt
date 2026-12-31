@@ -7,6 +7,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 
 data class UpdateProgress(
     val percent: Float,
@@ -25,8 +26,20 @@ data class ExtractorPluginSpec(
 object YtDlpUpdater {
     private const val PREFS = "slt_downloader"
     private const val VERSION_KEY = "ytdlp_version"
+    private const val GALLERY_DL_VERSION_KEY = "gallery_dl_version"
+    private const val GALLERY_DL_DEPS_OK_KEY = "gallery_dl_deps_ready_v1"
     private const val LATEST_PAGE = "https://github.com/yt-dlp/yt-dlp/releases/latest"
     private const val LATEST_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+    private val galleryDlRuntimeDeps = listOf("requests", "urllib3", "charset-normalizer", "idna", "certifi")
+
+    fun galleryDlPackagesDir(context: Context): File =
+        File(context.noBackupFilesDir, "gallery-dl-packages")
+
+    fun isGalleryDlReady(context: Context): Boolean {
+        val dir = galleryDlPackagesDir(context)
+        return File(dir, "gallery_dl/__main__.py").exists() &&
+            File(dir, "requests/__init__.py").exists()
+    }
 
     val extractorPlugins: List<ExtractorPluginSpec> = listOf(
         ExtractorPluginSpec(
@@ -61,7 +74,11 @@ object YtDlpUpdater {
             updateYtDlp(context, onProgress)
         } catch (_: Exception) {
             hadOfflineFallback = true
-            onProgress(UpdateProgress(74f, null, "Sem rede para atualizar o yt-dlp. Mantendo versão instalada."))
+            onProgress(UpdateProgress(58f, null, "Sem rede para atualizar o yt-dlp. Mantendo versão instalada."))
+        }
+
+        if (!updateGalleryDl(context, onProgress)) {
+            hadOfflineFallback = true
         }
 
         if (!updateExtractorPlugins(context, pluginRoot, onProgress)) {
@@ -71,9 +88,105 @@ object YtDlpUpdater {
         val finalMessage = if (hadOfflineFallback) {
             "Plugins prontos (sem rede para verificar todas as atualizações)."
         } else {
-            "yt-dlp e plugins atualizados."
+            "yt-dlp, gallery-dl e plugins atualizados."
         }
         onProgress(UpdateProgress(100f, 0, finalMessage, done = true, ok = true))
+    }
+
+    private fun updateGalleryDl(context: Context, onProgress: (UpdateProgress) -> Unit): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val pkgDir = galleryDlPackagesDir(context)
+        pkgDir.mkdirs()
+
+        return try {
+            onProgress(UpdateProgress(60f, null, "Verificando atualização do gallery-dl…"))
+            val depsMissing = !prefs.getBoolean(GALLERY_DL_DEPS_OK_KEY, false) ||
+                !File(pkgDir, "requests/__init__.py").exists() ||
+                !File(pkgDir, "urllib3/__init__.py").exists()
+            if (depsMissing) {
+                galleryDlRuntimeDeps.forEachIndexed { idx, dep ->
+                    val pct = 61f + idx * 2f
+                    onProgress(UpdateProgress(pct, null, "Preparando módulo $dep…"))
+                    val wheel = fetchPypiWheel(dep)
+                    installWheel(context, wheel, pkgDir)
+                }
+                prefs.edit().putBoolean(GALLERY_DL_DEPS_OK_KEY, true).apply()
+            }
+
+            val latest = fetchPypiWheel("gallery-dl")
+            val current = prefs.getString(GALLERY_DL_VERSION_KEY, null)
+            if (current == latest.version && File(pkgDir, "gallery_dl/__main__.py").exists()) {
+                onProgress(UpdateProgress(76f, null, "gallery-dl já está atualizado (${latest.version})."))
+                return true
+            }
+
+            onProgress(UpdateProgress(71f, null, "Atualizando gallery-dl para ${latest.version}…"))
+            installWheel(context, latest, pkgDir)
+            prefs.edit().putString(GALLERY_DL_VERSION_KEY, latest.version).apply()
+            onProgress(UpdateProgress(76f, null, "gallery-dl atualizado (${latest.version})."))
+            true
+        } catch (_: Exception) {
+            onProgress(UpdateProgress(76f, null, "Sem rede para atualizar o gallery-dl. Mantendo versão instalada."))
+            false
+        }
+    }
+
+    internal data class PypiWheel(val packageName: String, val version: String, val url: String, val sha256: String?)
+
+    internal fun parsePypiWheelJson(packageName: String, jsonText: String): PypiWheel {
+        val root = JSONObject(jsonText)
+        val version = root.getJSONObject("info").getString("version")
+        val urls = root.getJSONArray("urls")
+        for (i in 0 until urls.length()) {
+            val item = urls.getJSONObject(i)
+            val type = item.optString("packagetype", "")
+            val filename = item.optString("filename", "")
+            if (type == "bdist_wheel" && filename.endsWith("none-any.whl", ignoreCase = true)) {
+                val url = item.getString("url")
+                val sha = item.optJSONObject("digests")?.optString("sha256", "")?.ifBlank { null }
+                return PypiWheel(packageName, version, url, sha)
+            }
+        }
+        error("Pacote pure-Python não encontrado para $packageName.")
+    }
+
+    private fun fetchPypiWheel(packageName: String): PypiWheel {
+        val jsonText = readText("https://pypi.org/pypi/$packageName/json", accept = "application/json")
+        return parsePypiWheelJson(packageName, jsonText)
+    }
+
+    private fun installWheel(context: Context, wheel: PypiWheel, targetDir: File) {
+        val tmp = File(context.cacheDir, "${wheel.packageName}-${wheel.version}.whl")
+        try {
+            download(wheel.url, tmp, 71f, 75f) {}
+            if (!wheel.sha256.isNullOrBlank()) {
+                val actual = sha256File(tmp)
+                if (!actual.equals(wheel.sha256, ignoreCase = true)) {
+                    error("SHA-256 inválido para ${wheel.packageName}.")
+                }
+            }
+            val canonicalRoot = targetDir.canonicalPath
+            ZipInputStream(tmp.inputStream().buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val name = entry.name
+                    if (entry.isDirectory || name.contains(".dist-info/") || name.contains(".data/")) {
+                        zip.closeEntry()
+                        continue
+                    }
+                    val outFile = File(targetDir, name)
+                    if (!outFile.canonicalPath.startsWith(canonicalRoot + File.separator)) {
+                        zip.closeEntry()
+                        continue
+                    }
+                    outFile.parentFile?.mkdirs()
+                    outFile.outputStream().use { out -> zip.copyTo(out) }
+                    zip.closeEntry()
+                }
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
     }
 
     private fun updateYtDlp(context: Context, onProgress: (UpdateProgress) -> Unit) {
@@ -256,8 +369,8 @@ object YtDlpUpdater {
         }
     }
 
-    private fun readText(url: String): String {
-        val connection = open(url)
+    private fun readText(url: String, accept: String = "application/vnd.github+json"): String {
+        val connection = open(url, accept = accept)
         try {
             return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {

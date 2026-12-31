@@ -26,6 +26,10 @@ internal sealed class PluginManager
     public const string DenoApiLatestUrl = "https://api.github.com/repos/denoland/deno/releases/latest";
     public const string DenoZipUrl = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 
+    public const string GalleryDlLatestPageUrl = "https://github.com/gdl-org/builds/releases/latest";
+    public const string GalleryDlApiLatestUrl = "https://api.github.com/repos/gdl-org/builds/releases/latest";
+    public const string GalleryDlUrl = "https://github.com/gdl-org/builds/releases/latest/download/gallery-dl_windows.exe";
+
     public static readonly IReadOnlyList<ExtractorPluginSpec> ExtractorPlugins =
     [
         new(
@@ -66,16 +70,20 @@ internal sealed class PluginManager
     public string FfmpegPath => Path.Combine(_pluginDirectory, "ffmpeg.exe");
     public string FfprobePath => Path.Combine(_pluginDirectory, "ffprobe.exe");
     public string DenoPath => Path.Combine(_pluginDirectory, "deno.exe");
+    public string GalleryDlPath => Path.Combine(_pluginDirectory, "gallery-dl.exe");
     public string ExtractorPluginDirectory => Path.Combine(_pluginDirectory, "yt-dlp-plugins");
 
     private string YtDlpVersionPath => Path.Combine(_pluginDirectory, "yt-dlp.version");
     private string FfmpegVersionPath => Path.Combine(_pluginDirectory, "ffmpeg.version");
     private string DenoVersionPath => Path.Combine(_pluginDirectory, "deno.version");
+    private string GalleryDlVersionPath => Path.Combine(_pluginDirectory, "gallery-dl.version");
     private string BundledVersionPath => Path.Combine(_pluginDirectory, "bundled.version");
     private string ExtractorEtagsPath => Path.Combine(_pluginDirectory, "extractor-etags.json");
 
     public bool PluginsReady =>
         File.Exists(YtDlpPath) && File.Exists(FfmpegPath) && File.Exists(FfprobePath) && File.Exists(DenoPath);
+
+    public bool GalleryDlReady => File.Exists(GalleryDlPath);
 
     public async Task EnsureAsync(IProgress<string>? status, CancellationToken cancellationToken)
     {
@@ -116,11 +124,16 @@ internal sealed class PluginManager
 
         if (!File.Exists(DenoPath))
         {
-            Report(progress, 70, null, "Baixando o Deno para a qualidade máxima do YouTube...");
+            Report(progress, 66, null, "Baixando o Deno para a qualidade máxima do YouTube...");
             var latestDeno = await TryGetLatestDenoTagAsync(cancellationToken).ConfigureAwait(false);
-            await DownloadDenoAsync(progress, 70, 86, latestDeno, cancellationToken).ConfigureAwait(false);
+            await DownloadDenoAsync(progress, 66, 78, latestDeno, cancellationToken).ConfigureAwait(false);
         }
         else if (!await UpdateDenoIfNeededAsync(progress, cancellationToken).ConfigureAwait(false))
+        {
+            hadOfflineFallback = true;
+        }
+
+        if (!await EnsureGalleryDlAsync(progress, cancellationToken).ConfigureAwait(false))
         {
             hadOfflineFallback = true;
         }
@@ -222,12 +235,63 @@ internal sealed class PluginManager
         Report(progress, 72, null, $"Atualizando o Deno para {latest}...");
         try
         {
-            await DownloadDenoAsync(progress, 72, 86, latest, cancellationToken).ConfigureAwait(false);
+            await DownloadDenoAsync(progress, 72, 78, latest, cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch when (File.Exists(DenoPath))
         {
-            Report(progress, 86, null, "Não foi possível atualizar o Deno agora. Mantendo versão instalada.");
+            Report(progress, 78, null, "Não foi possível atualizar o Deno agora. Mantendo versão instalada.");
+            return false;
+        }
+    }
+
+    private async Task<bool> EnsureGalleryDlAsync(IProgress<UpdateProgress>? progress, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(GalleryDlPath))
+        {
+            Report(progress, 79, null, "Baixando o gallery-dl (galerias, stories e redes sociais)...");
+            try
+            {
+                var latest = await TryGetLatestGalleryDlTagAsync(cancellationToken).ConfigureAwait(false);
+                await DownloadGalleryDlAsync(progress, 79, 87, latest, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                Report(progress, 87, null, "Sem rede para baixar o gallery-dl agora. Seguindo com o yt-dlp.");
+                return false;
+            }
+        }
+
+        Report(progress, 79, null, "Verificando atualização do gallery-dl...");
+        var latestTag = await TryGetLatestGalleryDlTagAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(latestTag))
+        {
+            Report(progress, 87, null, "Sem rede para atualizar o gallery-dl agora. Mantendo versão instalada.");
+            return false;
+        }
+
+        var current = ReadInstalledGalleryDlVersion();
+        if (NormalizeVersionTag(current).Equals(NormalizeVersionTag(latestTag), StringComparison.OrdinalIgnoreCase))
+        {
+            WriteTrimmedText(GalleryDlVersionPath, latestTag);
+            Report(progress, 87, null, $"gallery-dl atualizado ({latestTag}).");
+            return true;
+        }
+
+        Report(progress, 80, null, $"Atualizando o gallery-dl para {latestTag}...");
+        try
+        {
+            await DownloadGalleryDlAsync(progress, 80, 87, latestTag, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch when (File.Exists(GalleryDlPath))
+        {
+            Report(progress, 87, null, "Não foi possível atualizar o gallery-dl agora. Mantendo versão instalada.");
             return false;
         }
     }
@@ -312,6 +376,15 @@ internal sealed class PluginManager
             return redirected;
 
         return await TryGetLatestReleaseTagViaApiAsync(DenoApiLatestUrl, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> TryGetLatestGalleryDlTagAsync(CancellationToken cancellationToken)
+    {
+        var redirected = await TryGetLatestReleaseTagViaRedirectAsync(GalleryDlLatestPageUrl, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(redirected))
+            return redirected;
+
+        return await TryGetLatestReleaseTagViaApiAsync(GalleryDlApiLatestUrl, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string?> TryGetLatestFfmpegVersionAsync(CancellationToken cancellationToken)
@@ -438,6 +511,26 @@ internal sealed class PluginManager
         return parsed;
     }
 
+    private string? ReadInstalledGalleryDlVersion()
+    {
+        if (File.Exists(GalleryDlVersionPath))
+        {
+            var stored = File.ReadAllText(GalleryDlVersionPath).Trim();
+            if (!string.IsNullOrWhiteSpace(stored))
+                return stored;
+        }
+        var raw = RunVersionCommand(GalleryDlPath, "--version");
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            var colon = raw.LastIndexOf(':');
+            var parsed = colon >= 0 && colon + 1 < raw.Length ? raw[(colon + 1)..].Trim() : raw.Trim();
+            if (!string.IsNullOrWhiteSpace(parsed))
+                WriteTrimmedText(GalleryDlVersionPath, parsed);
+            return parsed;
+        }
+        return null;
+    }
+
     private static string? RunVersionCommand(string fileName, string arguments)
     {
         if (!File.Exists(fileName))
@@ -544,6 +637,8 @@ internal sealed class PluginManager
         TryCopy(Path.Combine(_bundledBaseDirectory, "ffprobe.exe"), FfprobePath);
         TryCopy(Path.Combine(_bundledBaseDirectory, "deno.exe"), DenoPath);
         TryCopy(Path.Combine(_bundledBaseDirectory, "plugins", "deno.exe"), DenoPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "gallery-dl.exe"), GalleryDlPath);
+        TryCopy(Path.Combine(_bundledBaseDirectory, "plugins", "gallery-dl.exe"), GalleryDlPath);
     }
 
     private static void TryCopy(string source, string destination)
@@ -684,6 +779,31 @@ internal sealed class PluginManager
         {
             TryDeleteFile(zipPath);
             TryDeleteFile(DenoPath + ".download");
+        }
+    }
+
+    private async Task DownloadGalleryDlAsync(
+        IProgress<UpdateProgress>? progress,
+        double fromPercent,
+        double toPercent,
+        string? expectedTag,
+        CancellationToken cancellationToken)
+    {
+        var temp = GalleryDlPath + ".download";
+        try
+        {
+            await DownloadFileAsync(GalleryDlUrl, temp, "Baixando gallery-dl...", cancellationToken, progress, fromPercent, toPercent)
+                .ConfigureAwait(false);
+            File.Move(temp, GalleryDlPath, overwrite: true);
+            if (File.Exists(GalleryDlVersionPath))
+                File.Delete(GalleryDlVersionPath);
+            var version = !string.IsNullOrWhiteSpace(expectedTag) ? expectedTag : ReadInstalledGalleryDlVersion();
+            if (!string.IsNullOrWhiteSpace(version))
+                WriteTrimmedText(GalleryDlVersionPath, version);
+        }
+        finally
+        {
+            TryDeleteFile(temp);
         }
     }
 

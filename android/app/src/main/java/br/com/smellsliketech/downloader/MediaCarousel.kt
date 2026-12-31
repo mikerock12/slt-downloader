@@ -56,7 +56,7 @@ data class CarouselInspection(
 
 object MediaCarousel {
     private val socialMultiMediaPattern = Regex(
-        """^https?://(?:www\.|m\.|mobile\.)?(?:instagram\.com/(?:p|reel|reels|stories|highlights|share)/|instagr\.am/|ig\.me/|threads\.(?:net|com)/|(?:x|twitter)\.com/[^/?#]+/status/|t\.co/|facebook\.com/(?:stories|posts|share|reel|watch)/|fb\.watch/|snapchat\.com/(?:stories|spotlight|add)/|bsky\.app/profile/[^/?#]+/post/|tiktok\.com/(?:@[^/?#]+/(?:photo|video)/|t/)|(?:vm|vt)\.tiktok\.com/|reddit\.com/r/[^/?#]+/comments/)""",
+        """^https?://(?:www\.|m\.|mobile\.)?(?:instagram\.com/(?:p|reel|reels|stories|highlights|share)/|instagr\.am/|ig\.me/|threads\.(?:net|com)/|(?:x|twitter)\.com/[^/?#]+/status/|t\.co/|(?:web\.)?facebook\.com/(?:stories|posts|share|reel|watch|photo|story\.php|permalink\.php)|fb\.watch/|snapchat\.com/(?:stories|spotlight|add)/|bsky\.app/profile/[^/?#]+/post/|tiktok\.com/(?:@[^/?#]+/(?:photo|video)/|t/)|(?:vm|vt)\.tiktok\.com/|reddit\.com/r/[^/?#]+/comments/)""",
         RegexOption.IGNORE_CASE
     )
 
