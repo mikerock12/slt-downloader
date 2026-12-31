@@ -16,8 +16,13 @@ object ImageExtractor {
     private val blueskyPostPattern = Regex("""^https?://(?:www\.)?bsky\.app/profile/([^/?#]+)/post/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
     private val redditPostPattern = Regex("""^https?://(?:www\.|old\.|m\.)?reddit\.com/r/[^/?#]+/comments/[A-Za-z0-9]+""", RegexOption.IGNORE_CASE)
 
-    fun extract(url: String, ytDlpDumpFallback: ((String) -> String)? = null): CarouselInspection {
-        val resolved = UrlResolver.resolve(url)
+    fun extract(
+        url: String,
+        ytDlpDumpFallback: ((String) -> String)? = null,
+        galleryDlDumpFallback: ((String) -> String)? = null,
+        cookieHeaderProvider: ((String) -> String?)? = null
+    ): CarouselInspection {
+        val resolved = UrlResolver.resolve(url, cookieHeaderProvider)
 
         if (directImageExt.containsMatchIn(resolved)) {
             val name = URL(resolved).path.substringAfterLast('/').substringBeforeLast('.').ifBlank { "Imagem" }
@@ -27,7 +32,7 @@ object ImageExtractor {
 
         instagramPostPattern.find(resolved)?.let { match ->
             val code = match.groupValues[1]
-            val entries = tryExtractInstagram(code)
+            val entries = tryExtractInstagram(code, cookieHeaderProvider)
             if (entries.isNotEmpty()) return wrap(entries, entries.first().title, resolved)
         }
 
@@ -52,7 +57,19 @@ object ImageExtractor {
             return CarouselInspection(true, null, 0, 0, emptyList(), resolved, isImageCollection = true)
         }
 
-        val httpEntries = tryExtractFromHttp(resolved)
+        var galleryDlAuthRequired = false
+        if (galleryDlDumpFallback != null) {
+            try {
+                val gdlJson = galleryDlDumpFallback(resolved)
+                val gdlResult = GalleryDlParser.parseDumpJson(gdlJson)
+                galleryDlAuthRequired = gdlResult.requiresAuth
+                val gdlImages = GalleryDlParser.filterByMode(gdlResult, DownloadMode.IMAGE)
+                if (gdlImages.isNotEmpty()) return wrap(gdlImages, gdlImages.first().title, resolved)
+            } catch (_: Exception) {
+            }
+        }
+
+        val httpEntries = tryExtractFromHttp(resolved, cookieHeaderProvider)
         if (httpEntries.isNotEmpty()) return wrap(httpEntries, httpEntries.first().title, resolved)
 
         if (ytDlpDumpFallback != null) {
@@ -62,6 +79,10 @@ object ImageExtractor {
                 if (thumbs.isNotEmpty()) return wrap(thumbs, thumbs.first().title, resolved)
             } catch (_: Exception) {
             }
+        }
+
+        if (galleryDlAuthRequired) {
+            error("Este post, story ou perfil exige login na rede social. Toque em Contas para entrar na sua conta e tente novamente.")
         }
 
         return CarouselInspection(true, null, 0, 0, emptyList(), resolved, isImageCollection = true)
@@ -271,9 +292,11 @@ object ImageExtractor {
         }
     }
 
-    private fun tryExtractInstagram(shortcode: String): List<CarouselEntry> =
-        fetchText("https://www.instagram.com/p/$shortcode/embed/captioned/", "curl/8.7.1")
+    private fun tryExtractInstagram(shortcode: String, cookieHeaderProvider: ((String) -> String?)?): List<CarouselEntry> {
+        val url = "https://www.instagram.com/p/$shortcode/embed/captioned/"
+        return fetchText(url, "curl/8.7.1", cookieHeaderProvider?.invoke(url))
             ?.let { parseInstagramEmbedHtml(it, shortcode) }.orEmpty()
+    }
 
     private fun tryExtractTwitter(user: String, id: String): List<CarouselEntry> =
         fetchText("https://api.fxtwitter.com/$user/status/$id", "SLTDownloader/1.5.0")
@@ -322,7 +345,7 @@ object ImageExtractor {
         }
     }
 
-    private fun tryExtractFromHttp(url: String): List<CarouselEntry> {
+    private fun tryExtractFromHttp(url: String, cookieHeaderProvider: ((String) -> String?)?): List<CarouselEntry> {
         return try {
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
@@ -333,6 +356,10 @@ object ImageExtractor {
                     "User-Agent",
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                 )
+                val cookie = cookieHeaderProvider?.invoke(url)
+                if (!cookie.isNullOrBlank()) {
+                    connection.setRequestProperty("Cookie", cookie)
+                }
                 if (connection.responseCode !in 200..299) return emptyList()
                 val contentType = connection.contentType.orEmpty()
                 if (contentType.startsWith("image/", ignoreCase = true)) {
@@ -350,7 +377,7 @@ object ImageExtractor {
         }
     }
 
-    private fun fetchText(url: String, userAgent: String): String? {
+    private fun fetchText(url: String, userAgent: String, cookieHeader: String? = null): String? {
         return try {
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
@@ -358,6 +385,9 @@ object ImageExtractor {
                 connection.readTimeout = 15000
                 connection.instanceFollowRedirects = true
                 connection.setRequestProperty("User-Agent", userAgent)
+                if (!cookieHeader.isNullOrBlank()) {
+                    connection.setRequestProperty("Cookie", cookieHeader)
+                }
                 if (connection.responseCode !in 200..299) return null
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } finally {

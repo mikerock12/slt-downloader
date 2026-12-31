@@ -23,7 +23,8 @@ internal static class UrlResolver
         @"instagram\.com/share/|" +
         @"instagr\.am/|" +
         @"ig\.me/|" +
-        @"facebook\.com/share/|" +
+        @"(?:web\.)?facebook\.com/share/|" +
+        @"fb\.com/share/|" +
         @"fb\.watch/|" +
         @"fb\.me/|" +
         @"vm\.tiktok\.com/|" +
@@ -106,7 +107,11 @@ internal static class UrlResolver
         return unwrapped;
     }
 
-    public static async Task<string> ResolveAsync(string url, CancellationToken cancellationToken, HttpClient? client = null)
+    public static async Task<string> ResolveAsync(
+        string url,
+        CancellationToken cancellationToken,
+        HttpClient? client = null,
+        CookieStore? cookies = null)
     {
         var current = UnwrapRedirectWrapper(url);
         if (!NeedsResolution(current))
@@ -132,6 +137,12 @@ internal static class UrlResolver
                         : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
                     request.Headers.TryAddWithoutValidation("User-Agent", ua);
                     request.Headers.TryAddWithoutValidation("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8");
+                    if (cookies is not null && Uri.TryCreate(current, UriKind.Absolute, out var reqUri))
+                    {
+                        var cookieHeader = cookies.BuildCookieHeaderForUri(reqUri);
+                        if (!string.IsNullOrWhiteSpace(cookieHeader))
+                            request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                    }
                     response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                         .ConfigureAwait(false);
 

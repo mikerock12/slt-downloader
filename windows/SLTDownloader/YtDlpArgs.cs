@@ -8,7 +8,8 @@ internal static class YtDlpArgs
         string outputDirectory,
         string ffmpegDirectory,
         DownloadSettings? settings = null,
-        int? playlistIndex = null)
+        int? playlistIndex = null,
+        CookieStore? cookies = null)
     {
         settings ??= new();
         // Nome interno curto. O título em JSON mantém espaços, acentos e pontuação.
@@ -18,6 +19,11 @@ internal static class YtDlpArgs
         {
             "--ignore-config"
         };
+
+        if (cookies is not null)
+        {
+            args.AddRange(cookies.BuildYtDlpAuthArgs());
+        }
 
         if (playlistIndex is int idx && idx > 0)
         {

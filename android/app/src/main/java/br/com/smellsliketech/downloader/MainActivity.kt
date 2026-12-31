@@ -56,8 +56,22 @@ class MainActivity : ComponentActivity() {
                 val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
                     it?.let { uri -> importList(uri) }
                 }
+                val cookiePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+                    it?.let { uri -> importCookies(uri) }
+                }
                 var about by remember { mutableStateOf(false) }
                 if (about) AboutDialog { about = false }
+                var accounts by remember { mutableStateOf(false) }
+                if (accounts) {
+                    AccountsDialog(
+                        sessionSummary = sessionSummary,
+                        hasSession = hasSession,
+                        onImportCookies = { cookiePicker.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
+                        onSessionUpdated = { msg -> refreshSession(msg) },
+                        onClearSessions = { clearSessions() },
+                        onDismiss = { accounts = false }
+                    )
+                }
                 pendingCarousel?.let { pending ->
                     CarouselPickerDialog(
                         inspection = pending.inspection,
@@ -109,6 +123,12 @@ class MainActivity : ComponentActivity() {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("SLT Downloader", modifier = Modifier.weight(1f), color = orange,
                             fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = { accounts = true }) {
+                            Text(
+                                if (hasSession) "Contas · ✓" else "Contas",
+                                color = if (hasSession) Color(0xFF7DDA8A) else orange
+                            )
+                        }
                         TextButton(onClick = { about = true }) { Text("Sobre") }
                     }
                     Spacer(Modifier.height(8.dp))

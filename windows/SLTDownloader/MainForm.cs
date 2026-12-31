@@ -16,6 +16,8 @@ internal sealed class MainForm : Form
     private readonly Label _status = new();
     private readonly Label _hint = new();
     private readonly PluginManager _plugins = new();
+    private readonly CookieStore _cookies = new();
+    private readonly Button _accounts = new();
     private readonly Button _chooseFolder = new(), _resetFolder = new();
     private readonly Label _folderLabel = new() { AutoEllipsis = true, UseMnemonic = false };
     private string _directory = DownloadEngine.DefaultOutputDirectory;
@@ -110,6 +112,9 @@ internal sealed class MainForm : Form
         var about = new Button();
         StyleButton(about, "Sobre", gray, Color.White);
         about.Click += (_, _) => ShowAbout();
+        StyleButton(_accounts, "Contas", gray, Color.White);
+        _accounts.Click += (_, _) => ShowAccounts();
+        UpdateAccountsButton();
         StyleButton(_chooseFolder, "Escolher pasta", gray, Color.White);
         StyleButton(_resetFolder, "Padrão", gray, Color.White);
         _chooseFolder.Click += (_, _) =>
@@ -139,6 +144,7 @@ internal sealed class MainForm : Form
             c.Anchor = anchor;
             Controls.Add(c);
         }
+        Put(_accounts, 476, 28, 108, 34, right);
         Put(about, 592, 28, 100, 34, right);
         Put(title, 23, 23, 400, 46);
         Put(subtitle, 28, 70, 620, 25);
@@ -383,7 +389,7 @@ internal sealed class MainForm : Form
             links = [url];
         }
 
-        var engine = new DownloadEngine(_plugins, _directory);
+        var engine = new DownloadEngine(_plugins, _directory, _cookies);
         var settings = _settings with
         {
             Resolution = DownloadSettings.Resolutions[_videoQuality.SelectedIndex],
@@ -405,7 +411,7 @@ internal sealed class MainForm : Form
                 if (UrlResolver.NeedsResolution(link))
                 {
                     _status.Text = "Resolvendo link compartilhado…";
-                    link = await UrlResolver.ResolveAsync(link, cts.Token);
+                    link = await UrlResolver.ResolveAsync(link, cts.Token, cookies: _cookies);
                 }
 
                 if (mode == DownloadMode.Image)
@@ -414,9 +420,14 @@ internal sealed class MainForm : Form
                     var inspection = await ImageExtractor.ExtractAsync(
                         link,
                         (u, tok) => engine.DumpSingleJsonAsync(u, tok),
-                        cts.Token);
+                        cts.Token,
+                        galleryDlDumpFallback: (u, tok) => engine.DumpGalleryDlJsonAsync(u, tok),
+                        cookies: _cookies);
                     if (inspection.Entries.Count == 0)
-                        throw new InvalidOperationException("Nenhuma imagem pública encontrada neste link.");
+                        throw new InvalidOperationException(
+                            _cookies.HasActiveSession
+                                ? "Nenhuma imagem encontrada neste link."
+                                : "Nenhuma imagem pública encontrada. Se o post ou story exigir login, clique em Contas para conectar sua conta.");
                     IReadOnlyList<CarouselEntry> chosen;
                     if (inspection.Entries.Count > 1 && !fromList)
                     {
@@ -458,7 +469,7 @@ internal sealed class MainForm : Form
                     if (inspection.IsMultiItem && inspection.Entries.Count == 1)
                     {
                         var only = inspection.Entries[0];
-                        targets.Add(new DownloadTarget(resolvedUrl, only.PlaylistIndex, $"{only.Summary} · {only.Title}"));
+                        targets.Add(new DownloadTarget(resolvedUrl, only.PlaylistIndex, $"{only.Summary} · {only.Title}", only.DirectMediaUrl, only.Title));
                     }
                     else if (inspection.IsMultiItem && inspection.Entries.Count > 1)
                     {
@@ -481,7 +492,7 @@ internal sealed class MainForm : Form
                             chosen = inspection.Entries;
                         }
                         targets.AddRange(chosen.Select(entry =>
-                            new DownloadTarget(resolvedUrl, entry.PlaylistIndex, $"{entry.Summary} · {entry.Title}")));
+                            new DownloadTarget(resolvedUrl, entry.PlaylistIndex, $"{entry.Summary} · {entry.Title}", entry.DirectMediaUrl, entry.Title)));
                     }
                     else
                     {
@@ -536,7 +547,7 @@ internal sealed class MainForm : Form
                 {
                     var path = mode == DownloadMode.Image
                         ? await engine.DownloadImageAsync(target, progress, cts.Token, settings)
-                        : await engine.DownloadAsync(target.Url, mode, progress, cts.Token, settings, target.PlaylistIndex);
+                        : await engine.DownloadAsync(target.Url, mode, progress, cts.Token, settings, target.PlaylistIndex, target.DirectMediaUrl, target.SuggestedTitle);
                     _files[i] = path;
                     _queue.Items[i] = $"{i + 1} · 100% · {Path.GetFileName(path)}";
                     done++;
@@ -669,8 +680,8 @@ internal sealed class MainForm : Form
             Bounds = new Rectangle(22, 20, 448, 144),
             Text = $"SLT Downloader  {AppUpdate.Current}  ·  Windows x64\n" +
                 "Smells Like Tech  ·  GPL-3.0\n\n" +
-                "Downloads de vídeo e áudio com yt-dlp, FFmpeg, Deno e plugins extratores.\n" +
-                "Todos os plugins são atualizados na abertura. O botão abaixo verifica a versão do app."
+                "Downloads de vídeo, áudio e imagens com yt-dlp, gallery-dl, FFmpeg, Deno e plugins extratores.\n" +
+                "Todos os plugins são atualizados na abertura. Use Contas para baixar backups da sua própria rede."
         };
         var result = new Label { Bounds = new Rectangle(22, 167, 448, 56), ForeColor = _audio.BackColor };
         var check = new Button { Bounds = new Rectangle(22, 225, 446, 42) };
@@ -706,5 +717,132 @@ internal sealed class MainForm : Form
         };
         dialog.Controls.AddRange([info, result, check, project, portal]);
         dialog.ShowDialog(this);
+    }
+
+    private void UpdateAccountsButton()
+    {
+        if (_cookies.HasActiveSession)
+        {
+            _accounts.Text = "Contas · ✓";
+            _accounts.ForeColor = Color.FromArgb(125, 218, 138);
+        }
+        else
+        {
+            _accounts.Text = "Contas";
+            _accounts.ForeColor = Color.White;
+        }
+    }
+
+    private void ShowAccounts()
+    {
+        using var dialog = new Form
+        {
+            Text = "Contas e Sessão (Backups pessoais)",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleDimensions = new SizeF(96, 96),
+            Font = Font,
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            ClientSize = new Size(520, 355)
+        };
+
+        var statusLbl = new Label
+        {
+            Bounds = new Rectangle(22, 18, 476, 26),
+            ForeColor = _cookies.HasActiveSession ? Color.FromArgb(125, 218, 138) : Color.Silver,
+            Text = "Status: " + _cookies.StatusSummary
+        };
+
+        var desc = new Label
+        {
+            Bounds = new Rectangle(22, 50, 476, 62),
+            ForeColor = Color.Gainsboro,
+            Text = "Para baixar posts privados, stories, destaques ou reels da sua própria conta (Instagram, Facebook, X, TikTok, Threads, YouTube), conecte a sessão do seu navegador ou importe um cookies.txt."
+        };
+
+        var browserLbl = new Label
+        {
+            Bounds = new Rectangle(22, 122, 220, 24),
+            Text = "Ler sessão do navegador:"
+        };
+        var browserBox = Choice(CookieStore.SupportedBrowsers.Select(b => b.Label).ToArray());
+        browserBox.SetBounds(22, 148, 476, 34);
+        var currentIdx = CookieStore.SupportedBrowsers
+            .Select((b, i) => (b.Id, i))
+            .FirstOrDefault(x => x.Id.Equals(_cookies.Browser, StringComparison.OrdinalIgnoreCase)).i;
+        browserBox.SelectedIndex = currentIdx;
+
+        var tip = new Label
+        {
+            Bounds = new Rectangle(22, 188, 476, 44),
+            Font = new Font("Segoe UI", 9f),
+            ForeColor = Color.Silver,
+            Text = "Dica: o Firefox permite leitura direta mesmo aberto. No Chrome/Edge, se o navegador bloquear cookies enquanto aberto, exporte com a extensão \"Get cookies.txt LOCALLY\" e importe abaixo."
+        };
+
+        var importBtn = new Button { Bounds = new Rectangle(22, 242, 232, 38) };
+        var clearBtn = new Button { Bounds = new Rectangle(266, 242, 232, 38) };
+        StyleButton(importBtn, "Importar cookies.txt", Color.FromArgb(92, 200, 255), Color.Black);
+        StyleButton(clearBtn, "Limpar sessões", Color.FromArgb(48, 48, 48), Color.White);
+
+        var saveBtn = new Button { Bounds = new Rectangle(332, 298, 166, 40), DialogResult = DialogResult.OK };
+        StyleButton(saveBtn, "Salvar", _video.BackColor, Color.Black);
+        var privacy = new Label
+        {
+            Bounds = new Rectangle(22, 298, 300, 42),
+            Font = new Font("Segoe UI", 8.5f),
+            ForeColor = Color.Gray,
+            Text = "Os cookies ficam apenas neste PC.\nNenhuma senha é lida ou armazenada."
+        };
+
+        void RefreshStatus()
+        {
+            statusLbl.Text = "Status: " + _cookies.StatusSummary;
+            statusLbl.ForeColor = _cookies.HasActiveSession ? Color.FromArgb(125, 218, 138) : Color.Silver;
+            UpdateAccountsButton();
+        }
+
+        importBtn.Click += (_, _) =>
+        {
+            using var open = new OpenFileDialog
+            {
+                Title = "Selecionar arquivo cookies.txt (formato Netscape)",
+                Filter = "Cookies Netscape (*.txt)|*.txt|Todos os arquivos (*.*)|*.*"
+            };
+            if (open.ShowDialog(dialog) != DialogResult.OK) return;
+            try
+            {
+                var count = _cookies.ImportCookiesFile(open.FileName);
+                RefreshStatus();
+                MessageBox.Show(dialog, $"{count} cookie(s) importado(s) com sucesso.", "Contas", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(dialog, ex.Message, "Erro ao importar cookies", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
+
+        clearBtn.Click += (_, _) =>
+        {
+            _cookies.ClearAll();
+            browserBox.SelectedIndex = 0;
+            RefreshStatus();
+        };
+
+        saveBtn.Click += (_, _) =>
+        {
+            var chosen = CookieStore.SupportedBrowsers[Math.Max(0, browserBox.SelectedIndex)].Id;
+            _cookies.SetBrowser(chosen);
+            UpdateAccountsButton();
+        };
+
+        dialog.AcceptButton = saveBtn;
+        dialog.Controls.AddRange([statusLbl, desc, browserLbl, browserBox, tip, importBtn, clearBtn, privacy, saveBtn]);
+        dialog.ShowDialog(this);
+        UpdateAccountsButton();
     }
 }

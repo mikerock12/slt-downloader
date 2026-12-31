@@ -19,26 +19,76 @@ import kotlin.math.roundToInt
 class DownloadEngine(private val context: Context, private val folder: DownloadFolder? = null) {
     private val id = UUID.randomUUID().toString()
     @Volatile private var converter: Process? = null
+    @Volatile private var galleryProcess: Process? = null
     @Volatile var cancelled = false
         private set
 
     fun cancel() {
         cancelled = true
         converter?.destroy()
+        galleryProcess?.destroy()
         YoutubeDL.getInstance().destroyProcessById(id)
+    }
+
+    private fun activeCookiePath(): String? = CookieStore.cookieFileIfActive(context)?.absolutePath
+
+    fun dumpGalleryDlJson(url: String): String {
+        if (!YtDlpUpdater.isGalleryDlReady(context)) return ""
+        val pythonBin = File(context.applicationInfo.nativeLibraryDir, "libpython.so")
+        if (!pythonBin.exists()) return ""
+        val packages = File(context.noBackupFilesDir, "${YoutubeDL.baseName}/packages")
+        val pythonPkg = File(packages, "python")
+        val certFile = File(pythonPkg, "usr/etc/tls/cert.pem").absolutePath
+        val galleryPkgs = YtDlpUpdater.galleryDlPackagesDir(context).absolutePath
+
+        val args = mutableListOf(
+            pythonBin.path,
+            "-m", "gallery_dl",
+            "--no-download",
+            "--dump-json",
+            "--range", "1-50",
+            "--retries", "3"
+        )
+        activeCookiePath()?.let {
+            args += "--cookies"
+            args += it
+        }
+        args += url
+
+        val process = ProcessBuilder(args).apply {
+            environment()["LD_LIBRARY_PATH"] = "${pythonPkg.absolutePath}/usr/lib:${packages.absolutePath}/ffmpeg/usr/lib"
+            environment()["PYTHONHOME"] = "${pythonPkg.absolutePath}/usr"
+            environment()["HOME"] = "${pythonPkg.absolutePath}/usr"
+            environment()["SSL_CERT_FILE"] = certFile
+            environment()["REQUESTS_CA_BUNDLE"] = certFile
+            environment()["PYTHONPATH"] = galleryPkgs
+            environment()["TMPDIR"] = context.cacheDir.absolutePath
+        }.start()
+        galleryProcess = process
+        return try {
+            check(!cancelled)
+            val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            process.waitFor()
+            output
+        } catch (_: Exception) {
+            ""
+        } finally {
+            galleryProcess = null
+            process.destroy()
+        }
     }
 
     fun expandCollection(url: String): List<String> {
         val request = YoutubeDLRequest(url)
         val plugins = PluginInstaller.install(context).absolutePath
-        request.addCommands(
-            listOf(
-                "--flat-playlist",
-                "--no-warnings",
-                "--plugin-dirs", plugins,
-                "--print", "%(url)s"
-            )
+        val cmds = mutableListOf(
+            "--flat-playlist",
+            "--no-warnings",
+            "--plugin-dirs", plugins,
+            "--print", "%(url)s"
         )
+        activeCookiePath()?.let { cmds.addAll(0, listOf("--cookies", it)) }
+        request.addCommands(cmds)
         check(!cancelled)
         val response = YoutubeDL.getInstance().execute(request, id)
         check(!cancelled)
@@ -51,14 +101,14 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
     fun dumpSingleJson(url: String): String {
         val request = YoutubeDLRequest(url)
         val plugins = PluginInstaller.install(context).absolutePath
-        request.addCommands(
-            listOf(
-                "--ignore-errors",
-                "--dump-single-json",
-                "--no-warnings",
-                "--plugin-dirs", plugins
-            )
+        val cmds = mutableListOf(
+            "--ignore-errors",
+            "--dump-single-json",
+            "--no-warnings",
+            "--plugin-dirs", plugins
         )
+        activeCookiePath()?.let { cmds.addAll(0, listOf("--cookies", it)) }
+        request.addCommands(cmds)
         check(!cancelled)
         val captured = StringBuilder()
         return try {
@@ -95,6 +145,10 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
                         "User-Agent",
                         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                     )
+                    val cookieHeader = CookieStore.buildCookieHeaderForUrl(context, sourceUrl)
+                    if (!cookieHeader.isNullOrBlank()) {
+                        connection.setRequestProperty("Cookie", cookieHeader)
+                    }
                     val code = connection.responseCode
                     if ((code == 429 || code == 502 || code == 503 || code == 504) && attempt == 0) {
                         val waitSec = connection.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L) ?: 3L
@@ -168,14 +222,14 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
     fun inspectCarousel(url: String): CarouselInspection {
         val request = YoutubeDLRequest(url)
         val plugins = PluginInstaller.install(context).absolutePath
-        request.addCommands(
-            listOf(
-                "--ignore-errors",
-                "--dump-single-json",
-                "--no-warnings",
-                "--plugin-dirs", plugins
-            )
+        val cmds = mutableListOf(
+            "--ignore-errors",
+            "--dump-single-json",
+            "--no-warnings",
+            "--plugin-dirs", plugins
         )
+        activeCookiePath()?.let { cmds.addAll(0, listOf("--cookies", it)) }
+        request.addCommands(cmds)
         check(!cancelled)
         val captured = StringBuilder()
         var execError: Exception? = null
@@ -195,6 +249,21 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
         if (inspection.isMultiItem && inspection.entries.isNotEmpty()) {
             return inspection
         }
+        if (YtDlpUpdater.isGalleryDlReady(context)) {
+            val gdlJson = dumpGalleryDlJson(url)
+            val gdlResult = GalleryDlParser.parseDumpJson(gdlJson)
+            val gdlVideos = GalleryDlParser.filterByMode(gdlResult, DownloadMode.VIDEO)
+            if (gdlVideos.isNotEmpty()) {
+                return CarouselInspection(
+                    isMultiItem = true,
+                    collectionTitle = gdlVideos.first().title,
+                    totalEntries = gdlVideos.size,
+                    skippedNonVideoCount = 0,
+                    entries = gdlVideos,
+                    canonicalUrl = url
+                )
+            }
+        }
         if (inspection.isMultiItem && inspection.entries.isEmpty()) {
             error(execError?.message ?: "Nenhum vídeo encontrado neste carrossel ou story (apenas imagens).")
         }
@@ -209,34 +278,29 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
         mode: DownloadMode,
         settings: DownloadSettings,
         playlistIndex: Int? = null,
+        directMediaUrl: String? = null,
+        suggestedTitle: String? = null,
         report: (Float, String) -> Unit
     ): PublishedMedia {
         val dir = File(context.cacheDir, UUID.randomUUID().toString())
         check(dir.mkdir())
         try {
+            if (!directMediaUrl.isNullOrBlank()) {
+                return downloadDirectMedia(directMediaUrl, suggestedTitle ?: "media", mode, settings, dir, report)
+            }
+
             val request = YoutubeDLRequest(url)
             val template = File(dir, "source.%(ext)s").absolutePath
             val metadata = File(dir, "title.json")
             request.addCommands(listOf("--print-to-file", "before_dl:[%(title)j,%(extractor)j,%(id)j]", metadata.path,
                 "--no-simulate", "--progress"))
             val plugins = PluginInstaller.install(context).absolutePath
-            for ((option, value) in YtDlpOptions.apply(mode, template, plugins, settings, playlistIndex)) {
+            for ((option, value) in YtDlpOptions.apply(mode, template, plugins, settings, playlistIndex, activeCookiePath())) {
                 if (value == null) request.addOption(option) else request.addOption(option, value)
             }
             check(!cancelled)
             try {
-                YoutubeDL.getInstance().execute(request, id) { progress, eta, line ->
-                    if (progress >= 0f) {
-                        val remaining = etaPattern.find(line.orEmpty())?.groupValues?.get(1)
-                            ?: if (eta > 0) "$eta s" else "em cálculo"
-                        report(progress, "${progress.toInt()}% · tempo restante $remaining")
-                    } else if (line.orEmpty().startsWith("[Merger]")) report(100f, "Finalizando vídeo…")
-                }
-            } catch (firstError: Exception) {
-                if (!cancelled && isTransientError(firstError.message.orEmpty())) {
-                    report(0f, "Servidor ocupado — tentando novamente…")
-                    Thread.sleep(3000L)
-                    check(!cancelled)
+                try {
                     YoutubeDL.getInstance().execute(request, id) { progress, eta, line ->
                         if (progress >= 0f) {
                             val remaining = etaPattern.find(line.orEmpty())?.groupValues?.get(1)
@@ -244,9 +308,39 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
                             report(progress, "${progress.toInt()}% · tempo restante $remaining")
                         } else if (line.orEmpty().startsWith("[Merger]")) report(100f, "Finalizando vídeo…")
                     }
-                } else {
-                    throw firstError
+                } catch (firstError: Exception) {
+                    if (!cancelled && isTransientError(firstError.message.orEmpty())) {
+                        report(0f, "Servidor ocupado — tentando novamente…")
+                        Thread.sleep(3000L)
+                        check(!cancelled)
+                        YoutubeDL.getInstance().execute(request, id) { progress, eta, line ->
+                            if (progress >= 0f) {
+                                val remaining = etaPattern.find(line.orEmpty())?.groupValues?.get(1)
+                                    ?: if (eta > 0) "$eta s" else "em cálculo"
+                                report(progress, "${progress.toInt()}% · tempo restante $remaining")
+                            } else if (line.orEmpty().startsWith("[Merger]")) report(100f, "Finalizando vídeo…")
+                        }
+                    } else {
+                        throw firstError
+                    }
                 }
+            } catch (ytError: Exception) {
+                if (!cancelled && YtDlpUpdater.isGalleryDlReady(context)) {
+                    report(5f, "Tentando extrator alternativo (gallery-dl)…")
+                    val gdlJson = dumpGalleryDlJson(url)
+                    val gdlResult = GalleryDlParser.parseDumpJson(gdlJson)
+                    val gdlMedia = GalleryDlParser.filterByMode(gdlResult, mode)
+                    val picked = if (playlistIndex != null && playlistIndex in 1..gdlMedia.size) {
+                        gdlMedia[playlistIndex - 1]
+                    } else {
+                        gdlMedia.firstOrNull()
+                    }
+                    val fallbackUrl = picked?.directMediaUrl
+                    if (!fallbackUrl.isNullOrBlank()) {
+                        return downloadDirectMedia(fallbackUrl, picked.title, mode, settings, dir, report)
+                    }
+                }
+                throw ytError
             }
             check(!cancelled)
             val source = dir.listFiles()?.singleOrNull { MediaFiles.isMedia(it) }
@@ -270,6 +364,75 @@ class DownloadEngine(private val context: Context, private val folder: DownloadF
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private fun downloadDirectMedia(
+        mediaUrl: String,
+        suggestedTitle: String,
+        mode: DownloadMode,
+        settings: DownloadSettings,
+        dir: File,
+        report: (Float, String) -> Unit
+    ): PublishedMedia {
+        report(10f, "Baixando mídia…")
+        check(!cancelled)
+        val rawExt = try {
+            URL(mediaUrl).path.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 }
+        } catch (_: Exception) {
+            null
+        } ?: if (mode == DownloadMode.AUDIO) "m4a" else "mp4"
+        val source = File(dir, "source.$rawExt")
+        var ok = false
+        for (attempt in 0..1) {
+            val connection = URL(mediaUrl).openConnection() as HttpURLConnection
+            try {
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.instanceFollowRedirects = true
+                connection.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                )
+                val cookieHeader = CookieStore.buildCookieHeaderForUrl(context, mediaUrl)
+                if (!cookieHeader.isNullOrBlank()) {
+                    connection.setRequestProperty("Cookie", cookieHeader)
+                }
+                val code = connection.responseCode
+                if ((code == 429 || code == 502 || code == 503 || code == 504) && attempt == 0) {
+                    val waitSec = connection.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L) ?: 3L
+                    report(10f, "Servidor ocupado — tentando novamente…")
+                    Thread.sleep(waitSec * 1000L)
+                    continue
+                }
+                check(code in 200..299) { "Falha ao baixar mídia ($code)." }
+                connection.inputStream.use { input ->
+                    source.outputStream().use { out -> input.copyTo(out) }
+                }
+                ok = true
+                break
+            } finally {
+                connection.disconnect()
+            }
+        }
+        check(ok && source.exists()) { "Não foi possível baixar a mídia." }
+        check(!cancelled)
+        val video = mode == DownloadMode.VIDEO
+        val format = if (video) settings.videoFormat else settings.audioFormat
+        val file = if (video && settings.resolution == 0 && rawExt.equals(format, ignoreCase = true)) {
+            source
+        } else {
+            val outDir = File(dir, "converted").also { check(it.mkdir()) }
+            val output = File(outDir, "result.$format")
+            convert(source, output, mode, settings, report)
+            output
+        }
+        check(!cancelled)
+        val title = SiteTitle.original(suggestedTitle, "gallery-dl", "1")
+        val destination = File(dir, "publish").also { check(it.mkdir()) }
+        val named = File(destination, SiteTitle.fileName(title, file.extension))
+        check(file.renameTo(named)) { "Não foi possível preparar o arquivo." }
+        report(100f, "Salvando arquivo…")
+        return GalleryPublisher.publish(context, named, mode, folder)
     }
 
     private fun convert(source: File, output: File, mode: DownloadMode, settings: DownloadSettings,

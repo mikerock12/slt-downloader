@@ -34,10 +34,12 @@ internal static class ImageExtractor
         string url,
         Func<string, CancellationToken, Task<string>>? ytDlpDumpFallback,
         CancellationToken cancellationToken,
-        HttpClient? client = null)
+        HttpClient? client = null,
+        Func<string, CancellationToken, Task<string>>? galleryDlDumpFallback = null,
+        CookieStore? cookies = null)
     {
         var http = client ?? Http;
-        var resolved = await UrlResolver.ResolveAsync(url, cancellationToken, client).ConfigureAwait(false);
+        var resolved = await UrlResolver.ResolveAsync(url, cancellationToken, client, cookies).ConfigureAwait(false);
 
         if (DirectImageExt.IsMatch(resolved))
         {
@@ -52,7 +54,7 @@ internal static class ImageExtractor
         if (ig.Success)
         {
             var code = ig.Groups[1].Value;
-            var entries = await TryExtractInstagramAsync(code, http, cancellationToken).ConfigureAwait(false);
+            var entries = await TryExtractInstagramAsync(code, http, cookies, cancellationToken).ConfigureAwait(false);
             if (entries.Count > 0)
                 return SingleOrMulti(entries, entries[0].Title, resolved);
         }
@@ -88,8 +90,25 @@ internal static class ImageExtractor
             return new(true, null, 0, 0, [], resolved, IsImageCollection: true);
         }
 
-        // Check direct Content-Type: image/* or OpenGraph image from public HTML
-        var htmlResult = await TryExtractFromHttpAsync(resolved, http, cancellationToken).ConfigureAwait(false);
+        // Check gallery-dl (supports 300+ sites, private posts, stories, highlights, Facebook photos, Instagram carousels)
+        var galleryDlAuthRequired = false;
+        if (galleryDlDumpFallback is not null)
+        {
+            try
+            {
+                var gdlJson = await galleryDlDumpFallback(resolved, cancellationToken).ConfigureAwait(false);
+                var gdlResult = GalleryDlParser.ParseDumpJson(gdlJson);
+                galleryDlAuthRequired = gdlResult.RequiresAuth;
+                var gdlImages = GalleryDlParser.FilterByMode(gdlResult, DownloadMode.Image);
+                if (gdlImages.Count > 0)
+                    return SingleOrMulti(gdlImages, gdlImages[0].Title, resolved);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
+        // Check direct Content-Type: image/* or OpenGraph image from HTML (with user cookies if configured)
+        var htmlResult = await TryExtractFromHttpAsync(resolved, http, cookies, cancellationToken).ConfigureAwait(false);
         if (htmlResult.Count > 0)
             return SingleOrMulti(htmlResult, htmlResult[0].Title, resolved);
 
@@ -105,6 +124,12 @@ internal static class ImageExtractor
             }
             catch (OperationCanceledException) { throw; }
             catch { }
+        }
+
+        if (galleryDlAuthRequired)
+        {
+            throw new InvalidOperationException(
+                "Este post, story ou perfil exige login na rede social. Clique em Contas para conectar sua conta e tente novamente.");
         }
 
         return new(true, null, 0, 0, [], resolved, IsImageCollection: true);
@@ -348,12 +373,14 @@ internal static class ImageExtractor
         return list;
     }
 
-    private static async Task<IReadOnlyList<CarouselEntry>> TryExtractInstagramAsync(string shortcode, HttpClient http, CancellationToken ct)
+    private static async Task<IReadOnlyList<CarouselEntry>> TryExtractInstagramAsync(string shortcode, HttpClient http, CookieStore? cookies, CancellationToken ct)
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://www.instagram.com/p/{shortcode}/embed/captioned/");
+            var targetUrl = $"https://www.instagram.com/p/{shortcode}/embed/captioned/";
+            using var req = new HttpRequestMessage(HttpMethod.Get, targetUrl);
             req.Headers.TryAddWithoutValidation("User-Agent", "curl/8.7.1");
+            AttachCookies(req, targetUrl, cookies);
             using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return [];
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -437,13 +464,14 @@ internal static class ImageExtractor
         catch { return []; }
     }
 
-    private static async Task<IReadOnlyList<CarouselEntry>> TryExtractFromHttpAsync(string url, HttpClient http, CancellationToken ct)
+    private static async Task<IReadOnlyList<CarouselEntry>> TryExtractFromHttpAsync(string url, HttpClient http, CookieStore? cookies, CancellationToken ct)
     {
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            AttachCookies(req, url, cookies);
             using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return [];
             var ctHeader = resp.Content.Headers.ContentType?.MediaType ?? "";
@@ -460,6 +488,15 @@ internal static class ImageExtractor
         }
         catch (OperationCanceledException) { throw; }
         catch { return []; }
+    }
+
+    private static void AttachCookies(HttpRequestMessage req, string url, CookieStore? cookies)
+    {
+        if (cookies is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return;
+        var header = cookies.BuildCookieHeaderForUri(uri);
+        if (!string.IsNullOrWhiteSpace(header))
+            req.Headers.TryAddWithoutValidation("Cookie", header);
     }
 
     private static CarouselInspection SingleOrMulti(IReadOnlyList<CarouselEntry> entries, string? title, string canonical) =>

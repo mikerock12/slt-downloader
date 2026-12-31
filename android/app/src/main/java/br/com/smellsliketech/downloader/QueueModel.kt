@@ -19,6 +19,39 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
     var folder by mutableStateOf(DownloadFolder.load(app))
         private set
 
+    var hasSession by mutableStateOf(CookieStore.hasActiveSession(app))
+        private set
+
+    var sessionSummary by mutableStateOf(CookieStore.statusSummary(app))
+        private set
+
+    fun refreshSession(message: String? = null) {
+        hasSession = CookieStore.hasActiveSession(app)
+        sessionSummary = CookieStore.statusSummary(app)
+        if (!message.isNullOrBlank()) status = message
+    }
+
+    fun importCookies(uri: Uri) {
+        if (busy) return
+        viewModelScope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    val text = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("Não foi possível abrir o arquivo cookies.txt.")
+                    CookieStore.importCookiesText(app, text)
+                }
+                refreshSession("$count cookie(s) importado(s) com sucesso.")
+            } catch (error: Exception) {
+                status = error.message ?: "Erro ao importar cookies.txt."
+            }
+        }
+    }
+
+    fun clearSessions() {
+        CookieStore.clearAll(app)
+        refreshSession("Sessões locais removidas.")
+    }
+
     fun selectFolder(uri: Uri?) {
         if (busy) return
         try {
@@ -135,13 +168,16 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
         rows.clear()
         viewModelScope.launch {
             val targets = mutableListOf<DownloadTarget>()
+            val cookieProvider: (String) -> String? = { targetUrl ->
+                CookieStore.buildCookieHeaderForUrl(app, targetUrl)
+            }
             try {
                 for (rawLink in queue) {
                     ensureActive()
                     if (worker.cancelled) break
                     val link = if (UrlResolver.needsResolution(rawLink)) {
                         status = "Resolvendo link compartilhado…"
-                        withContext(Dispatchers.IO) { UrlResolver.resolve(rawLink) }
+                        withContext(Dispatchers.IO) { UrlResolver.resolve(rawLink, cookieProvider) }
                     } else {
                         UrlResolver.normalizeCanonical(rawLink)
                     }
@@ -149,10 +185,18 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
                     if (mode == DownloadMode.IMAGE) {
                         status = "Procurando imagens no link…"
                         val inspection = withContext(Dispatchers.IO) {
-                            ImageExtractor.extract(link) { u -> worker.dumpSingleJson(u) }
+                            ImageExtractor.extract(
+                                url = link,
+                                ytDlpDumpFallback = { u -> worker.dumpSingleJson(u) },
+                                galleryDlDumpFallback = { u -> worker.dumpGalleryDlJson(u) },
+                                cookieHeaderProvider = cookieProvider
+                            )
                         }
                         if (inspection.entries.isEmpty()) {
-                            error("Nenhuma imagem pública encontrada neste link.")
+                            error(
+                                if (hasSession) "Nenhuma imagem encontrada neste link."
+                                else "Nenhuma imagem pública encontrada. Se o post ou story exigir login, toque em Contas para entrar na sua conta."
+                            )
                         }
                         if (inspection.entries.size > 1 && !fromList) {
                             engine = null
@@ -182,7 +226,7 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
                         val resolvedUrl = UrlResolver.normalizeCanonical(inspection.canonicalUrl ?: link)
                         if (inspection.isMultiItem && inspection.entries.size == 1) {
                             val only = inspection.entries[0]
-                            targets.add(DownloadTarget(resolvedUrl, only.playlistIndex, "${only.summary} · ${only.title}"))
+                            targets.add(DownloadTarget(resolvedUrl, only.playlistIndex, "${only.summary} · ${only.title}", only.directMediaUrl, only.title))
                         } else if (inspection.isMultiItem && inspection.entries.size > 1) {
                             if (!fromList) {
                                 engine = null
@@ -193,7 +237,7 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
                                 return@launch
                             } else {
                                 targets.addAll(inspection.entries.map { entry ->
-                                    DownloadTarget(resolvedUrl, entry.playlistIndex, "${entry.summary} · ${entry.title}")
+                                    DownloadTarget(resolvedUrl, entry.playlistIndex, "${entry.summary} · ${entry.title}", entry.directMediaUrl, entry.title)
                                 })
                             }
                         } else {
@@ -259,7 +303,7 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
                                 }
                             }
                         } else {
-                            worker.download(target.url, mode, options, target.playlistIndex) { value, message ->
+                            worker.download(target.url, mode, options, target.playlistIndex, target.directMediaUrl, target.suggestedTitle) { value, message ->
                                 viewModelScope.launch {
                                     if (engine === worker && active == i && !worker.cancelled) {
                                         progress = (value / 100f).coerceIn(0f, 1f)
@@ -319,8 +363,10 @@ class QueueModel(private val app: Application) : AndroidViewModel(app) {
         }
         if (text.contains("login required", ignoreCase = true) ||
             text.contains("logged-in", ignoreCase = true) ||
-            text.contains("You need to log in", ignoreCase = true)) {
-            return "Este story ou post exige login na rede social ou não está público."
+            text.contains("You need to log in", ignoreCase = true) ||
+            text.contains("empty media response", ignoreCase = true) ||
+            text.contains("401 Unauthorized", ignoreCase = true)) {
+            return "Este post, story ou perfil exige login na rede social. Toque em Contas para entrar na sua conta e tente novamente."
         }
         val line = text.lineSequence().map { it.trim() }.lastOrNull {
             it.startsWith("ERROR") || it.contains("login", ignoreCase = true) || it.contains("not available", ignoreCase = true)
